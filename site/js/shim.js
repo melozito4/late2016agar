@@ -624,8 +624,8 @@
     // "Visual - Tabs Associations". The 2016 UI matches tabs by substring, except VETERAN (exact).
     // Prices: 2016 items have type (SOFT = coins, INAPP = money, REWARD = level-up) and originId (the
     // purchase id); today's skins point at the sheet and row instead (referenceSheet/referenceValue).
-    // Skins that can't be bought in the shop (promotional, offer bundles, animated) go to a tab that
-    // isn't shown, so they only appear under Owned.
+    // Skins with no coin price (offer bundles, event rewards) and animated ones (no still image) go to
+    // a tab that isn't shown, so they only appear under Owned.
     var assoc = {}, soft = {}, spine = {};
     (gc["Visual - Tabs Associations"] || []).forEach(function (a) { (assoc[a.skinType] = assoc[a.skinType] || []).push(a.tabDescription); });
     (gc["Wallet - Soft Purchases"] || []).forEach(function (p) { soft[p.id] = p; });
@@ -635,8 +635,7 @@
       if (s.type == null) s.type = sheet === "Wallet - Soft Purchases" ? "SOFT" : sheet === "Gameplay - XP to Level" ? "REWARD" : "WALLET";
       if (s.originId == null) s.originId = s.referenceValue;
       if (s.tab != null) return;
-      var buyable = s.visibility === "default" && !spine[s.productIdToQuantify] &&
-        (s.type === "SOFT" ? !!soft[s.originId] : s.type === "REWARD");
+      var buyable = !spine[s.productIdToQuantify] && (s.type === "SOFT" ? !!soft[s.originId] : s.type === "REWARD");
       var t = assoc[s.skinType];
       s.tab = !buyable ? "HIDDEN" : !t ? String(s.skinType || "") : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.join("|");
     });
@@ -670,10 +669,22 @@
     });
     return configP;
   }
+  // asset manifest: image -> folder (config id) it lives in
+  var manifestP = null;
+  function manifestJson(cid) {
+    if (!manifestP) manifestP = fetch(CONFIG_BASE + cid + "/checksums/_manifestBase.json").then(function (r) { return r.json(); })
+      .catch(function () { return { assets: [] }; }).then(function (j) {
+        var m = {};
+        (j.assets || []).forEach(function (a) { m[a.id] = a.base; });
+        skins.manifest = m;
+        return j;
+      });
+    return manifestP;
+  }
   // what the 2016 UI's getLatestID waits for: the id, once the adapted files are ready
   function configFor2016() {
     return latestConfigId().then(function (cid) {
-      return Promise.all([configJson(), clientTexts(cid)]).catch(function (e) { console.warn("[late2016] 2016 files", e); })
+      return Promise.all([configJson(), clientTexts(cid), manifestJson(cid)]).catch(function (e) { console.warn("[late2016] 2016 files", e); })
         .then(function () { return cid; });
     });
   }
@@ -696,12 +707,13 @@
     latestConfigId().then(function (cid) {
       return Promise.all([
         configJson(),
-        fetch(CONFIG_BASE + cid + "/checksums/_manifestBase.json").then(function (r) { return r.json(); }).catch(function () { return { assets: [] }; }),
+        manifestJson(cid),
         cid
       ]);
     }).then(function (v) {
       var manifest = {};
       (v[1].assets || []).forEach(function (a) { manifest[a.id] = a.base; });
+      skins.manifest = manifest;
       var gc = v[0].gameConfig || {};
       skins.book.load(gc, CONFIG_BASE, manifest, v[2]);
       acct.xpTable = gc["Gameplay - XP to Level"] || null;
@@ -944,9 +956,29 @@
       }
     }
 
+    // Once its config is in, the 2016 UI registers every skin in the core with a "high" image
+    // (Banana_hi.png). Those don't exist any more: the plain image (in the manifest's folder) is used,
+    // and a skin with no image today keeps the one the shim registered.
+    function hookRegisterSkin(core) {
+      if (!core.registerSkin || core.registerSkin.__late) return;
+      var reg = core.registerSkin;
+      core.registerSkin = function (name, regName, url, flags, color) {
+        if (typeof url === "string" && url.indexOf(CONFIG_BASE) === 0) {
+          var file = url.slice(url.lastIndexOf("/") + 1), plain = file.replace(/_hi(\.[A-Za-z0-9]+)$/, "$1");
+          var base = skins.manifest && skins.manifest[plain];
+          if (base) url = CONFIG_BASE + base + "/" + plain;
+          else if (plain !== file) return; // no such image today
+        }
+        return reg.call(this, name, regName, url, flags, color);
+      };
+      core.registerSkin.__late = true;
+    }
+
     // 2016 UI -> server
     function hookCore(core) {
-      if (!core || !core.proxyMobileData || core.proxyMobileData.__late) return;
+      if (!core) return;
+      hookRegisterSkin(core);
+      if (!core.proxyMobileData || core.proxyMobileData.__late) return;
       core.proxyMobileData = function (bytes) {
         var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), type = 0;
         try { var env = pbDecode(u8), q = env[2] ? pbDecode(env[2][0]) : null; type = q && q[1] ? q[1][0] : 0; } catch (e) {}
