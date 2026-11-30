@@ -859,12 +859,14 @@
       var w = Account.walletItem(b);
       return [[1, "s", w.productId], [2, "v", w.amount]];
     }
-    function productUpdate(b) { // today's Product_update -> 2016
+    // today's Product_update -> 2016 User_data_update{1 type 20, 20 Product_update} (2016 lists of
+    // "productUpdates" hold User_data_update: 20 = product, 10 = XP/level)
+    function productUpdate(b) {
       var p = pbDecode(b), item = p[2] && p[2][0] instanceof Uint8Array ? Account.walletItem(p[2][0]) : { productId: "", amount: 0 };
       var u = acct.user, before = u && u.wallet && u.wallet[item.productId] || 0;
       if (DEBUG) log("product update", JSON.stringify(Object.keys(p)), item.productId, item.amount);
-      return [[1, "v", p[1] ? p[1][0] : 0], [2, "s", item.productId], [3, "v", item.amount],
-        [4, "v", item.amount - before], [5, "v", 0]];
+      return [[1, "v", 20], [20, "m", [[1, "v", p[1] ? p[1][0] : 0], [2, "s", item.productId], [3, "v", item.amount],
+        [4, "v", item.amount - before], [5, "v", 0]]]];
     }
     function list(arr, fn, num) { return (arr || []).map(function (b) { return [num, "m", fn(b)]; }); }
     function passList(arr, num) { return (arr || []).map(function (b) { return [num, "b", b]; }); }
