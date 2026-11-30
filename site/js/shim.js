@@ -732,7 +732,8 @@
   // panel stuck on "Connecting". Skins still work in game (equipped skin comes from the account).
   (function () {
     var css = document.createElement("style");
-    css.textContent = ".agario-panel-freecoins,.agario-shop-panel,.agario-wallet-container{display:none!important}";
+    // (the 2016 ad slots stay empty too)
+    css.textContent = ".agario-panel-freecoins,.agario-shop-panel,.agario-wallet-container,#advertisement,#adsBottom{display:none!important}";
     (document.head || document.documentElement).appendChild(css);
   })();
 
