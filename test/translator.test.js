@@ -177,6 +177,24 @@ test("onCell sees skins and names of every cell", () => {
   assert.deepStrictEqual(seen, [["%banana", "bob"], [null, "al"]]);
 });
 
+test("own cells get our nick once (today's server never sends it)", () => {
+  const t = new L.Translator("x/y");
+  t.ready = true;
+  t.nick = "bob";
+  t.ownIds = [7];
+  // first appearance like the live capture: flags 0x82 (ext + color), ext 0x04 + player id
+  const first = hex("10" + "0000" + "07000000" + "01000000" + "02000000" + "1e00" + "82" + "04" + "aabbcc" + "2a000000"
+    + "09000000" + "01000000" + "02000000" + "1e00" + "00" + "00000000" + "0000");
+  const out = t._cells(first);
+  assert.strictEqual(toHex(out), "10" + "0000" + "07000000" + "01000000" + "02000000" + "1e00" + "8a" + "00" + "aabbcc" + Buffer.from("bob\0").toString("hex")
+    + "09000000" + "01000000" + "02000000" + "1e00" + "00" + "00000000" + "0000");
+  assertParses2016(out);
+  assert.strictEqual(t.playerId, 42);
+  // later updates are passed through untouched
+  const later = hex("10" + "0000" + "07000000" + "05000000" + "06000000" + "2000" + "00" + "00000000" + "0000");
+  assert.strictEqual(toHex(t._cells(later)), toHex(later));
+});
+
 // Mirrors jc() in the 2016 core (agario.core.pretty.js.js:4560).
 function assertParses2016(u8) {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);

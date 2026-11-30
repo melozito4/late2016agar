@@ -115,6 +115,8 @@
     this.ready = false;      // 241 received
     this.queue = [];         // core packets waiting for 241
     this.ownIds = [];
+    this.namedOwn = {};      // own cell ids that already got our nick
+    this.playerId = 0;       // our player id (ext & 0x04 bytes on our cells)
     this.nick = "";
     this.lbNames = {};       // leaderboard id -> name cache
     this.border = null;      // [minX, minY, maxX, maxY]
@@ -225,10 +227,10 @@
       case 16: res.toCore.push(this._cells(u8)); return;
       case 18:
         if (topLevel) this.inKey = rotateKey(this.inKey);
-        this.ownIds = [];
+        this.ownIds = []; this.namedOwn = {};
         res.toCore.push(new Uint8Array([18]));
         return;
-      case 20: this.ownIds = []; res.toCore.push(new Uint8Array([20])); return;
+      case 20: this.ownIds = []; this.namedOwn = {}; res.toCore.push(new Uint8Array([20])); return;
       case 32:
         if (u8.length >= 5) this.ownIds.push(new DataView(u8.buffer, u8.byteOffset).getUint32(1, true));
         res.toCore.push(new Uint8Array(u8));
@@ -266,12 +268,17 @@
     }
   };
 
-  // Cell update. The 2016 core already skips the `ext` byte (flag 0x80) but
-  // not the 4 extra bytes that follow the name when ext & 0x04.
+  // Cell update. Two differences with the 2016 core:
+  // - it already skips the `ext` byte (flag 0x80) but not the 4 bytes (our
+  //   player id) that follow the name when ext & 0x04: they're removed;
+  // - today's server never sends our own name (the official client draws it
+  //   locally): it's added to our cells, from the nick we spawned with.
   Translator.prototype._cells = function (u8) {
     var r = new Reader(u8, 1);
     var eat = r.u16();
     var needsRewrite = false, cellsStart = r.p + eat * 8, hook = this.onCell;
+    var own = this.ownIds, named = this.namedOwn;
+    var nick = this.nick && utf8enc ? utf8enc.encode(this.nick) : null;
     // scan first: most packets need no rewrite
     r.p = cellsStart;
     while (r.left() >= 4) {
@@ -282,7 +289,8 @@
       if (fl & 0x02) r.p += 3;
       if (fl & 0x04) skin = r.strBytes();
       if (fl & 0x08) name = r.strBytes();
-      if (ext & 0x04) { needsRewrite = true; r.p += 4; }
+      if (ext & 0x04) { needsRewrite = true; this.playerId = new DataView(u8.buffer, u8.byteOffset).getUint32(r.p, true); r.p += 4; }
+      if (nick && !name && !named[id] && own.indexOf(id) >= 0) needsRewrite = true;
       if (hook && (skin || name)) hook(skin, name);
     }
     if (!needsRewrite) return new Uint8Array(u8);
@@ -297,19 +305,21 @@
       r.p += 10;
       var flags = r.u8(), ex = 0;
       if (flags & 0x80) ex = r.u8();
+      var mid = r.p;                       // rgb + skin start here
       if (flags & 0x02) r.p += 3;
       if (flags & 0x04) r.strBytes();
+      var nameStart = r.p;
       if (flags & 0x08) r.strBytes();
-      if (ex & 0x04) {
-        var cut = r.p;           // copy everything except the trailing 4 bytes
-        w.bytes(u8.subarray(start, cut));
-        // clear ext bit 0x04 in the written copy
-        var extPos = w.a.length - (cut - start) + 4 + 10 + 1;
-        w.a[extPos] &= ~0x04;
-        r.p += 4;
-      } else {
-        w.bytes(u8.subarray(start, r.p));
-      }
+      var end = r.p;
+      if (ex & 0x04) r.p += 4;
+      var isOwn = own.indexOf(cid) >= 0;
+      var inject = nick && !(flags & 0x08) && !named[cid] && isOwn;
+      if (isOwn && ((flags & 0x08) || inject)) named[cid] = 1;
+      w.bytes(u8.subarray(start, start + 14));            // id, x, y, size
+      w.u8(inject ? flags | 0x08 : flags);
+      if (flags & 0x80) w.u8(ex & ~0x04);
+      w.bytes(u8.subarray(mid, nameStart));                // rgb, skin
+      if (inject) { w.bytes(nick); w.u8(0); } else w.bytes(u8.subarray(nameStart, end));
     }
     w.bytes(u8.subarray(r.p)); // u16 removal count + ids
     return w.out();
@@ -717,6 +727,14 @@
   document.addEventListener("click", function (e) {
     if (e.target && e.target.closest && e.target.closest("#create-party-btn")) state.partyToken = null;
   }, true);
+
+  // ---- the 2016 shop/coins/boosts need Miniclip's 2016 backend: hide them instead of a
+  // panel stuck on "Connecting". Skins still work in game (equipped skin comes from the account).
+  (function () {
+    var css = document.createElement("style");
+    css.textContent = ".agario-panel-freecoins,.agario-shop-panel,.agario-wallet-container{display:none!important}";
+    (document.head || document.documentElement).appendChild(css);
+  })();
 
   // ---- keep the page on /late2016 (the 2016 party UI rewrites the URL to "/#TOKEN")
   ["replaceState", "pushState"].forEach(function (m) {
