@@ -636,6 +636,9 @@
       if (s.originId == null) s.originId = s.referenceValue;
       if (s.tab != null) return;
       var buyable = !spine[s.productIdToQuantify] && (s.type === "SOFT" ? !!soft[s.originId] : s.type === "REWARD");
+      // "promotional" skins only show while a promotion turns them on, and promotions are off here
+      // (their popups sell coins for money): the ones with a coin price are shown all the time
+      if (buyable && s.visibility === "promotional") s.visibility = "default";
       var t = assoc[s.skinType];
       s.tab = !buyable ? "HIDDEN" : !t ? String(s.skinType || "") : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.join("|");
     });
