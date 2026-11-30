@@ -770,6 +770,7 @@
     }
     function left(sec, at) { return sec - (Date.now() - at) / 1000; }
     function nameOf(id) {
+      if (/^skin_custom/.test(id)) return "Custom skin";
       var n = names["product_name_" + id] || names[id + "_tag"];
       if (n) return n;
       return id.replace(/^skin_/, "").replace(/_/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); });
@@ -835,7 +836,10 @@
     function openSkins() {
       var u = user(); if (!u) return;
       var owned = Object.keys(u.wallet).filter(function (id) { return u.wallet[id] > 0 && skins.book.byProduct[id] || /^skin_custom/.test(id) && u.wallet[id] > 0; });
-      owned.sort(function (a, b) { return nameOf(a).localeCompare(nameOf(b)); });
+      owned.sort(function (a, b) {
+        var ca = /^skin_custom/.test(a), cb = /^skin_custom/.test(b);
+        return ca !== cb ? (ca ? 1 : -1) : nameOf(a).localeCompare(nameOf(b));
+      });
       var body = el("div");
       body.appendChild(el("p", "late-hint", owned.length ? "Your skins (" + owned.length + "). Click one to use it from your next spawn." : "You don't own any skins yet."));
       var grid = el("div", "late-grid");
@@ -850,7 +854,9 @@
         cell.addEventListener("click", function () {
           if (!sendAccount(Account.equipSkin(id))) { alert("Not connected to a server yet. Try again in a moment."); return; }
           if (id !== "skin_empty") ensureSkin("skin", "%" + id.replace(/^skin_/, ""));
-          u.skin = id; update(); openSkins();
+          u.skin = id; update();
+          var prev = grid.querySelector(".late-in-use"); if (prev) prev.classList.remove("late-in-use");
+          cell.classList.add("late-in-use");
         });
         grid.appendChild(cell);
       });
