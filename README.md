@@ -14,16 +14,21 @@ userscript or a Chrome extension (Manifest V3).
 - Login with Facebook or Google: name, level, XP bar and avatar; the server applies the
   account's equipped skin, XP and stats. Stays logged in across reloads.
 - Skins: every skin from today's shop, custom skins and the free name skins (e.g. `poland`).
-- Your own name on your cell (today's server doesn't send it; the client used to draw it).
-- The 2016 left menu, logged in: coins, Free Coins (hourly, with timer), the skin button with your
-  skin, Shop/skins (equip any skin you own), XP/mass boosts (start the ones you own, timers),
-  and your stats when you click your profile.
+- Your own name on your cell (today's server doesn't send it; the client used to draw it), and in
+  red on the leaderboard.
+- The original 2016 shop (Miniclip's UI, `mc/agario.js`), logged in, fed with today's account and
+  config: coins, Free Coins (hourly, with timer), Skins (Premium/Veteran/… tabs with today's skins
+  and coin prices, Owned tab to equip), XP and mass boosts (use the ones you own, timers), all with
+  the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 
 ## Known limits
 
 - Animated skins (spine) are drawn as a plain cell: the 2016 core can't animate them.
-- No buying: the shop lists what you own (skins, boosts). Purchases with coins or money aren't there.
+- Buying skins and boosts with coins goes through the original shop, but hasn't been tried against
+  today's server yet. Coins for real money are off (the coins screen is empty): the 2016 payment flow
+  can't be checked against today's backend.
+- Offerwall, video and survey coins (the extra Free Coins buttons) don't work.
 - One login per account: if the same account logs in on another tab, this one becomes a guest
   ("Logged in on another tab") instead of both tabs kicking each other forever.
 - Captcha: if the server ever rejects the session, the client can't show it.
@@ -40,6 +45,9 @@ The Miniclip Terms forbid unofficial clients: using this can get the account ban
   - `index.html`, `environment.js`, `css/master.css`: point at the shim, Facebook SDK over https,
     footer mode links that stay on this page.
   - `fonts/glyphicons-social-*` (Wayback) and `mc/fonts/Oxygen*` (Google Fonts, OFL): missing from the snapshot.
+  - `mc/img`, `mc/core-assets`, `mc/particle` and `mc/atlas`: the 2016 Miniclip UI art from the Wayback
+    Machine (the atlas png and xml from the same capture, 2016-11-11, so the sprite rectangles match).
+  - `mc/agario.js`: the 2016 Miniclip UI with one patch: config errors are also logged to the console.
 - `loader.js` + `manifest.json`: the Chrome extension.
 - `userscript/`: Tampermonkey script (generated) and its `config.json`.
 - `tools/build-userscript.js`: builds the userscript from `shim.js`.

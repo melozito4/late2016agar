@@ -123,8 +123,44 @@ function rot(e) {
 - `50` (pie de Teams): 7 bytes por equipa (f32 + 3), o core de 2016 lê só o f32.
 - `103`, `161`, `242`, `69`: descartados.
 
+- `49` (leaderboard de 2016): `u32 count, (u32 id, nome\0)`, confirmado. O core pinta a vermelho a
+  entrada cujo id é uma célula tua *viva*. O shim tira de `ownIds` as células comidas (lista de eat) e
+  removidas (lista final do `16`) e usa a última viva (sem nenhuma: 1).
+- Nomes: o core de 2016 trata UTF-8 de 4 bytes (emoji) tanto no envio (`00 nick\0`) como no desenho.
+  As bandeiras (🇵🇹) aparecem como letras no Windows, igual ao agar.io atual.
+
 ## 12. Por confirmar
 
 - Se 18 roda mesmo a chave de entrada.
-- O formato exato do `49` no core de 2016 (assumido: `u32 count, (u32 id, nome\0)`).
 - Se os flags do core `a[82]` e `c[676]` abrem sozinhos no domínio agar.io (há fallback com `?late_gates=1`).
+- O formato atual de `71` (compra com moedas), `111`, `113` e `62` (só testados com respostas simuladas
+  a partir do formato do `75` e do que o shim já lia).
+
+## 13. Loja de 2016 (UI da Miniclip, `mc/agario.js`)
+
+- A UI recebe envelopes por `MC.onMobileData(bytes)` (o core chamava-o com o `102` do servidor) e envia
+  por `core.proxyMobileData(bytes)`. O shim liga-se aos dois: o core já não vê o `102`.
+- Login e pings ficam com o shim (o `Login_request` de hoje é diferente). Quando chega o `11`, o shim
+  entrega à UI um `Login_response` no esquema de 2016 e repete até `MC.isUserLoggedIn()`.
+- Esquema de 2016 (extraído de `writeToBuffer` em `mc/agario.js`), diferenças para hoje:
+  - `User_wallet_item`: 2016 `{1 productId, 2 quantity}`; hoje `{1 type, 2 productId, 3 amount}`.
+  - `productUpdates` (em `Wallet_updates`, respostas de boost/evento/compra, `Game_over`): em 2016 é
+    uma lista de `User_data_update{1 type, 10 Xp_level_update, 20 Product_update}`, com
+    `Product_update{1 origin, 2 productId, 3 finalAmount, 4 deltaAmount (int32), 5 type}`.
+    Hoje `Wallet_updates{2 Product_update{1 origin, 2 User_wallet_item}}`.
+  - `User_info` 8: 2016 `uint32 questsCompleted`, hoje uma mensagem (não é passado).
+  - `Login_response` 1 realm: Google é 3 em 2016 e 4 hoje. Campos 6, 13, 14, 15 vão vazios.
+  - `Wallet_updates` chega como tipo 75 hoje e é o 77 em 2016.
+  - Iguais, passam tal como chegam: `User_setting`, `User_boost_item`, `User_timed_event`, `81`, `116`,
+    `20`, e os pedidos `80` (equipar skin), `110` (moedas grátis), `112` (boost), `70` (compra).
+    Os bytes de `80`, `110` e `112` que a UI de 2016 manda são iguais aos que o shim já usava.
+- Config: a UI lê `config_url/<id>/GameConfiguration.json` e `<lang>_text.json` (v15 hoje, mesmo
+  layout). O shim dá-lhe cópias adaptadas por `blob:` (XHR interceptado):
+  - falta `Default Settings - Localization` (`defaultLanguage`);
+  - skins: `tab` (de `Visual - Tabs Associations` pelo `skinType`), `type`/`originId` (de
+    `referenceSheet`/`referenceValue`: Soft Purchases = SOFT, XP to Level = REWARD);
+    as que não se compram ficam num tab escondido (só aparecem em Owned);
+  - boosts: `type` SOFT quando há preço em moedas; `Shop - Coins` vazio (dinheiro real desligado);
+  - textos: `en_text.json` passou a lista `{k, v}`; `en_client_text.json` mantém o mapa de 2016.
+- Imagens: em 2016 vinham do próprio agar.io. Agora vêm do jsDelivr/extensão e dos servidores da
+  Miniclip (todos com CORS) e levam `crossOrigin="anonymous"`, senão o OpenFL não lê os píxeis.

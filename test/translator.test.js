@@ -268,3 +268,25 @@ function assertLeaderboard49(u8) {
   for (let i = 0; i < n; i++) { p += 4; while (u8[p] !== 0) p++; p++; }
   assert.strictEqual(p, u8.length);
 }
+
+test("leaderboard: our entry carries a live own cell id (eaten/removed cells are dropped)", () => {
+  const t = new L.Translator("x");
+  t.ready = true; t.nick = "me"; t.ownIds = [10, 20];
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  // cell update: cell 5 eats our cell 10; no cells; no removals
+  t._cells(Uint8Array.from([16, 1, 0, ...u32(5), ...u32(10), ...u32(0), 0, 0]));
+  assert.deepStrictEqual(t.ownIds, [20]);
+  let lb = t._leaderboard(Uint8Array.from([53, 0x08]));
+  assertLeaderboard49(lb);
+  assert.strictEqual(new DataView(lb.buffer).getUint32(5, true), 20);
+  // removal list takes our last cell: falls back to 1
+  t._cells(Uint8Array.from([16, 0, 0, ...u32(0), 1, 0, ...u32(20)]));
+  assert.deepStrictEqual(t.ownIds, []);
+  lb = t._leaderboard(Uint8Array.from([53, 0x08]));
+  assert.strictEqual(new DataView(lb.buffer).getUint32(5, true), 1);
+});
+
+test("protobuf: negative int32 is a 10-byte varint", () => {
+  assert.strictEqual(toHex(L.pbEncode([[4, "v", -5]])), "20fbffffffffffffffff01");
+  assert.strictEqual(toHex(L.pbEncode([[4, "v", -1]])), "20ffffffffffffffffff01");
+});

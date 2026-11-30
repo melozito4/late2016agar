@@ -641,6 +641,9 @@
       s.tab = !buyable ? "HIDDEN" : !t ? String(s.skinType || "") : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.join("|");
     });
     (gc["Shop - Boost Items"] || []).forEach(function (b) { if (b.type == null) b.type = soft[b.purchaseId] ? "SOFT" : "INAPP"; });
+    // Coins for real money went through the 2016 Xsolla flow, which can't be checked against today's
+    // payment backend: the coins screen stays empty rather than risk a charge that delivers nothing.
+    gc["Shop - Coins"] = [];
     files2016.config = blobUrl(json);
   }
   var textsP = null;
@@ -649,6 +652,8 @@
       var t = j && j.texts;
       if (t && typeof t === "object" && !Array.isArray(t)) {
         for (var k in TEXTS_2016_MISSING) if (t[k] == null) t[k] = TEXTS_2016_MISSING[k];
+        // the 2016 UI only fills in %@
+        if (typeof t.menu_hourly_not_ready === "string") t.menu_hourly_not_ready = t.menu_hourly_not_ready.replace("%i", "more");
         files2016.texts = blobUrl(j);
       }
       return j;
