@@ -278,8 +278,9 @@
     var r = new Reader(u8, 1);
     var eat = r.u16();
     var needsRewrite = false, cellsStart = r.p + eat * 8, hook = this.onCell;
-    var own = this.ownIds, named = this.namedOwn;
+    var named = this.namedOwn;
     var nick = this.nick && utf8enc ? utf8enc.encode(this.nick) : null;
+    var own = this.ownIds;
     // scan first: most packets need no rewrite
     r.p = cellsStart;
     while (r.left() >= 4) {
@@ -294,6 +295,7 @@
       if (nick && !name && !named[id] && own.indexOf(id) >= 0) needsRewrite = true;
       if (hook && (skin || name)) hook(skin, name);
     }
+    if (own.length) this._pruneOwn(u8, eat, r.p);
     if (!needsRewrite) return new Uint8Array(u8);
 
     var w = new Writer();
@@ -326,6 +328,19 @@
     return w.out();
   };
 
+  // Own cells that were eaten (merges included) or removed aren't ours any more.
+  // The 2016 leaderboard draws an entry in red when its id is one of our live cells.
+  // removalPos: right after the cell list's 0 terminator (u16 count, u32 ids).
+  Translator.prototype._pruneOwn = function (u8, eat, removalPos) {
+    var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), gone = {}, any = false, i;
+    for (i = 0; i < eat; i++) { gone[dv.getUint32(3 + i * 8 + 4, true)] = 1; any = true; }
+    if (removalPos + 2 <= u8.length) {
+      var n = dv.getUint16(removalPos, true);
+      for (i = 0; i < n && removalPos + 2 + i * 4 + 4 <= u8.length; i++) { gone[dv.getUint32(removalPos + 2 + i * 4, true)] = 1; any = true; }
+    }
+    if (any) this.ownIds = this.ownIds.filter(function (id) { return !gone[id]; });
+  };
+
   // Teams pie. Today: u32 count, then per team f32 share + 3 more bytes.
   // 2016 core: u32 count, then f32 share per team.
   Translator.prototype._teams = function (u8) {
@@ -348,7 +363,7 @@
       var fl = r.u8(), name = null, id = 0;
       if (fl & 0x02) name = r.strBytes();
       if (fl & 0x04) { if (r.left() < 4) break; id = r.u32(); }
-      if (fl & 0x08) { name = utf8enc ? utf8enc.encode(this.nick) : []; id = this.ownIds[0] || 1; }
+      if (fl & 0x08) { name = utf8enc ? utf8enc.encode(this.nick) : []; id = this.ownIds[this.ownIds.length - 1] || 1; }
       else if (fl & 0x04) {
         if (name) this.lbNames[id] = name; else name = this.lbNames[id];
       }
@@ -566,10 +581,24 @@
   var CONFIG_BASE = "https://configs-web.agario.miniclippt.com/live/v15/";
   var CUSTOM_SKINS = "https://configs.agario.miniclippt.com/live/custom_skins/";
 
-  function loadSkinConfig() {
-    fetch(CFG.master + "/getLatestID").then(function (r) { return r.text(); }).then(function (cid) {
+  // today's config id; also handed to the 2016 shop UI (it loads today's GameConfiguration.json)
+  var latestIdP = null;
+  function latestConfigId() {
+    if (!latestIdP) latestIdP = fetch(CFG.master + "/getLatestID").then(function (r) { return r.text(); }).then(function (cid) {
       cid = String(cid).trim();
       if (!/^\d+$/.test(cid)) throw new Error("getLatestID: " + cid.slice(0, 40));
+      return cid;
+    });
+    return latestIdP;
+  }
+  // The 2016 Miniclip UI reads its config from config_url/<id>/... (today's layout is the same, v15).
+  if (window.EnvConfig) {
+    window.EnvConfig.load_local_configuration = "false";
+    window.EnvConfig.config_url = CONFIG_BASE.replace(/\/$/, "");
+  }
+
+  function loadSkinConfig() {
+    latestConfigId().then(function (cid) {
       return Promise.all([
         fetch(CONFIG_BASE + cid + "/GameConfiguration.json").then(function (r) { return r.json(); }),
         fetch(CONFIG_BASE + cid + "/checksums/_manifestBase.json").then(function (r) { return r.json(); }).catch(function () { return { assets: [] }; }),
@@ -1172,7 +1201,8 @@
         return reply(opts, fetch(CFG.master + "/info").then(function (r) { return r.json(); }));
       }
       if (/gc\.agar\.io/.test(url)) return reply(opts, Promise.resolve(countryFromLocale() + " "));
-      if (/getLatestID|\/elections\//.test(url)) return reply(opts, Promise.reject(new Error("not available: " + url)));
+      if (/\/getLatestID$/.test(url)) return reply(opts, latestConfigId());
+      if (/\/elections\//.test(url)) return reply(opts, Promise.reject(new Error("not available: " + url)));
       return orig.apply(this, arguments);
     };
     $.ajax.__late = true;
