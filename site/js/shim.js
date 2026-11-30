@@ -614,7 +614,8 @@
   var TEXTS_2016_MISSING = {
     menu_skin_activation_subtitle: "Skin activated",
     menu_skin_activation_info: "You can change your skin at any time in the Skins menu.",
-    menu_main_gifts: "Gifts"
+    menu_main_gifts: "Gifts",
+    skins_events_tag: "Events" // the tab that groups today's seasonal tabs
   };
   function blobUrl(obj) { return URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: "application/json" })); }
   function adaptConfigFor2016(json) {
@@ -639,9 +640,14 @@
       // "promotional" skins only show while a promotion turns them on, and promotions are off here
       // (their popups sell coins for money): the ones with a coin price are shown all the time
       if (buyable && s.visibility === "promotional") s.visibility = "default";
-      var t = assoc[s.skinType];
-      s.tab = !buyable ? "HIDDEN" : !t ? String(s.skinType || "") : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.join("|");
+      // today's ~100 seasonal tabs don't fit the 2016 tab bar: they're grouped like in 2016
+      var t = assoc[s.skinType] || [];
+      s.tab = !buyable ? "HIDDEN" : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.indexOf("PREMIUM") >= 0 ? "PREMIUM"
+        : t.indexOf("FREE") >= 0 ? "FREE" : "EVENTS";
     });
+    var keepTabs = { PREMIUM: 1, VETERAN: 1, FREE: 1, OWNED: 1 };
+    gc["Visual - Shop Skins Tabs"] = (gc["Visual - Shop Skins Tabs"] || []).filter(function (x) { return keepTabs[x.tabDescription]; })
+      .concat([{ tabDescription: "EVENTS", tabName: "skins_events_tag", tabOrder: 1015 }]);
     (gc["Shop - Boost Items"] || []).forEach(function (b) { if (b.type == null) b.type = soft[b.purchaseId] ? "SOFT" : "INAPP"; });
     // Coins for real money went through the 2016 Xsolla flow, which can't be checked against today's
     // payment backend: the coins screen stays empty rather than risk a charge that delivers nothing.
