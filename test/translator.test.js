@@ -127,7 +127,8 @@ test("login response: user info is read from field 7", async () => {
   const payload = L.pbEncode([[1, "v", 1], [2, "m", [[1, "v", 11], [11, "m", [[2, "v", 0], [7, "m", ui]]]]]]);
   const req = await L.Account.openEnvelope(payload);
   assert.strictEqual(req[1][0], 11);
-  assert.deepStrictEqual(L.Account.parseLoginResponse(req), { userId: "uid9", name: "Zé", xp: 120, level: 7, avatar: "https://a/b.png" });
+  const u = L.Account.parseLoginResponse(req);
+  assert.deepStrictEqual({ userId: u.userId, name: u.name, xp: u.xp, level: u.level, avatar: u.avatar }, { userId: "uid9", name: "Zé", xp: 120, level: 7, avatar: "https://a/b.png" });
 });
 
 test("account messages from the server go to onApp, not to the 2016 core", () => {
@@ -159,7 +160,8 @@ test("skin book: equippable, spine-less, free skins, manifest base", () => {
       { cellColor: "0x0", image: "grey_square.png", productId: "skin_empty" }],
     "Gameplay - Free Skins": [{ id: "Poland", image: "poland.png", showName: "YES" }, { id: "doge", image: "doge.png", showName: "NO" }]
   }, "https://c/live/v15/", { "Banana.png": 10900 }, "10935");
-  assert.deepStrictEqual(sb.byName["%banana"], { url: "https://c/live/v15/10900/Banana.png", color: 0x004f0f00 });
+  assert.deepStrictEqual(sb.byName["%banana"], { url: "https://c/live/v15/10900/Banana.png", color: 0x004f0f }); // 0xRRGGBBAA -> RGB
+  assert.deepStrictEqual(sb.byProduct.skin_alien, { url: null, color: 0, spine: true });
   assert.strictEqual(sb.byName["%alien"], undefined);
   assert.strictEqual(sb.byName["%empty"], undefined);
   assert.deepStrictEqual(sb.free.poland, { url: "https://c/live/v15/10935/poland.png", showName: true });
@@ -203,6 +205,40 @@ test("teams pie: 7-byte entries become the 2016 f32 list", () => {
   assert.strictEqual(toHex(out), "32" + "03000000" + "00000000" + "0000803f" + "00000000");
   // already in the 2016 layout: unchanged
   assert.strictEqual(toHex(t._teams(out)), toHex(out));
+});
+
+test("login response: wallet, equipped skin, boosts, free-coins timer, stats", async () => {
+  const wi = (id, n) => [9, "m", [[1, "v", 1], [2, "s", id], [3, "v", n]]];
+  const lr = [[7, "m", [[2, "s", "A"], [3, "v", 1], [4, "v", 2]]],
+    [8, "m", [[1, "v", 42], [4, "v", 900], [5, "v", 300]]],
+    wi("coin", 1234), wi("skin_banana", 1), wi("xp_boost_2x_1h", 3),
+    [10, "m", [[1, "v", 1], [2, "v", 1], [3, "s", "skin_banana"]]],
+    [10, "m", [[1, "v", 2], [2, "v", 5], [4, "v", 1]]],
+    [11, "m", [[1, "s", "mass_boost_2x_1h"], [2, "v", 3000]]],
+    [12, "m", [[1, "s", "hourlyBonus"], [2, "v", 600]]]];
+  const req = await L.Account.openEnvelope(L.pbEncode([[1, "v", 1], [2, "m", [[1, "v", 11], [11, "m", lr]]]]));
+  const u = L.Account.parseLoginResponse(req);
+  assert.deepStrictEqual(u.wallet, { coin: 1234, skin_banana: 1, xp_boost_2x_1h: 3 });
+  assert.strictEqual(u.skin, "skin_banana");
+  assert.deepStrictEqual(u.boosts, [{ productId: "mass_boost_2x_1h", seconds: 3000 }]);
+  assert.deepStrictEqual(u.timed, { hourlyBonus: 600 });
+  assert.strictEqual(u.stats.gamesPlayed, 42);
+  assert.strictEqual(u.stats.highestMass, 900);
+});
+
+test("account requests: equip skin, free coins, boost, wallet updates", () => {
+  const req = (b) => L.pbDecode(L.pbDecode(b)[2][0]);
+  const eq = req(L.Account.equipSkin("skin_banana"));
+  assert.strictEqual(eq[1][0], 80);
+  const set = L.pbDecode(L.pbDecode(eq[80][0])[1][0]);
+  assert.deepStrictEqual([set[1][0], set[2][0], Buffer.from(set[3][0]).toString()], [1, 1, "skin_banana"]);
+  const fc = req(L.Account.claimTimed("hourlyBonus"));
+  assert.strictEqual(fc[1][0], 110);
+  assert.strictEqual(Buffer.from(L.pbDecode(fc[110][0])[1][0]).toString(), "hourlyBonus");
+  const bo = req(L.Account.activateBoost("xp_boost_2x_1h"));
+  assert.strictEqual(bo[1][0], 112);
+  const wu = L.pbEncode([[1, "s", "web"], [2, "m", [[1, "v", 0], [2, "m", [[2, "s", "coin"], [3, "v", 1300]]], [3, "v", 66]]]]);
+  assert.deepStrictEqual(L.Account.walletUpdates(wu), [{ productId: "coin", amount: 1300 }]);
 });
 
 // Mirrors jc() in the 2016 core (agario.core.pretty.js.js:4560).

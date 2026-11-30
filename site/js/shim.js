@@ -432,14 +432,44 @@
       if (!lr || !lr[7]) return null;
       var ui = pbDecode(lr[7][0]);
       var realm = ui[8] ? pbDecode(ui[8][0]) : {};
+      var wallet = {}, skin = null, boosts = [], timed = {};
+      (lr[9] || []).forEach(function (b) { var w = Account.walletItem(b); if (w.productId) wallet[w.productId] = w.amount; });
+      (lr[10] || []).forEach(function (b) {
+        var s = pbDecode(b);
+        if (s[2] && s[2][0] === 1) skin = pbStr(s[3] && s[3][0]); // key 1 = selected skin
+      });
+      (lr[11] || []).forEach(function (b) { boosts.push(Account.boostItem(b)); });
+      (lr[12] || []).forEach(function (b) { var t = Account.timedEvent(b); timed[t.eventId] = t.seconds; });
       return {
         userId: pbStr(ui[1] && ui[1][0]),
         name: pbStr(ui[2] && ui[2][0]),
         xp: ui[3] ? ui[3][0] : 0,
         level: ui[4] ? ui[4][0] : 1,
-        avatar: pbStr(realm[3] && realm[3][0])
+        avatar: pbStr(realm[3] && realm[3][0]),
+        wallet: wallet, skin: skin, boosts: boosts, timed: timed,
+        stats: lr[8] ? Account.userStats(lr[8][0]) : null
       };
-    }
+    },
+    // User_wallet_item{1 type, 2 productId, 3 amount}
+    walletItem: function (b) { var w = pbDecode(b); return { productId: pbStr(w[2] && w[2][0]), amount: w[3] ? w[3][0] : 0 }; },
+    // User_boost_item{1 productId, 2 expiresInSeconds}
+    boostItem: function (b) { var w = pbDecode(b); return { productId: pbStr(w[1] && w[1][0]), seconds: w[2] ? w[2][0] : 0 }; },
+    // User_timed_event{1 eventId, 2 nextAvailableInSeconds}
+    timedEvent: function (b) { var w = pbDecode(b); return { eventId: pbStr(w[1] && w[1][0]), seconds: w[2] ? w[2][0] : 0 }; },
+    userStats: function (b) {
+      var s = pbDecode(b), g = function (n) { return s[n] ? s[n][0] : 0; };
+      return { gamesPlayed: g(1), massConsumed: g(2), allTimeScore: g(3), highestMass: g(4), longestTimeAlive: g(5), mostCellsEaten: g(6) };
+    },
+    // Wallet_updates{2 repeated Product_update{2 User_wallet_item}} -> [{productId, amount}]
+    walletUpdates: function (b) {
+      return (pbDecode(b)[2] || []).map(function (pu) { var p = pbDecode(pu); return p[2] ? Account.walletItem(p[2][0]) : null; })
+        .filter(function (x) { return x && x.productId; });
+    },
+    equipSkin: function (productId) { // Update_user_settings_request{1 User_setting{1 type string, 2 key 1, 3 value}}
+      return Account.envelope(80, [[1, "m", [[1, "v", 1], [2, "v", 1], [3, "s", productId]]]]);
+    },
+    claimTimed: function (eventId) { return Account.envelope(110, [[1, "s", eventId]]); },
+    activateBoost: function (productId) { return Account.envelope(112, [[1, "s", productId]]); }
   };
 
   // ------------------------------------------------------- findServer body
@@ -461,16 +491,25 @@
   }
 
   // Skin registry: maps the skin strings servers send to image URLs from today's config.
-  function SkinBook() { this.byName = {}; this.free = {}; }
+  function SkinBook() { this.byName = {}; this.free = {}; this.byProduct = {}; }
+  // Today's config writes colours as 0xRRGGBBAA; the 2016 core takes 0xRRGGBB.
+  function skinColor(s) {
+    var h = String(s || "").replace(/^0x|^#/i, "");
+    var v = parseInt(h, 16) || 0;
+    return h.length === 8 ? v >>> 8 : v;
+  }
   // config: parsed GameConfiguration.json (gameConfig), base: ".../live/v15/" , manifest: {image -> base id}
   SkinBook.prototype.load = function (config, base, manifest, cid) {
     var url = function (img) { return base + (manifest[img] || cid) + "/" + img; };
     var eq = config["Gameplay - Equippable Skins"] || [];
     for (var i = 0; i < eq.length; i++) {
       var s = eq[i];
-      if (!s.productId || !s.image || s.image === "uses_spine" || s.productId === "skin_empty") continue;
+      if (!s.productId || s.productId === "skin_empty") continue;
+      var spine = !s.image || s.image === "uses_spine";
+      this.byProduct[s.productId] = { url: spine ? null : url(s.image), color: skinColor(s.cellColor), spine: spine };
+      if (spine) continue;
       var reg = s.productId.indexOf("skin_") === 0 ? "%" + s.productId.slice(5) : s.productId;
-      this.byName[reg] = { url: url(s.image), color: parseInt(s.cellColor, 16) || 0 };
+      this.byName[reg] = { url: url(s.image), color: skinColor(s.cellColor) };
     }
     var fr = config["Gameplay - Free Skins"] || [];
     for (var k = 0; k < fr.length; k++) {
@@ -542,7 +581,8 @@
       var gc = v[0].gameConfig || {};
       skins.book.load(gc, CONFIG_BASE, manifest, v[2]);
       acct.xpTable = gc["Gameplay - XP to Level"] || null;
-      if (acct.user) showProfile(acct.user);
+      menu.loadNames(v[2]);
+      if (acct.user) { showProfile(acct.user); menu.update(); }
       skins.ready = true;
       log("skin config", v[2], Object.keys(skins.book.byName).length, "skins,", Object.keys(skins.book.free).length, "free");
       var p = skins.pending; skins.pending = [];
@@ -615,6 +655,7 @@
     $("#helloContainer").attr("data-logged-in", "0").attr("data-has-account-data", "0");
     $(".agario-profile-name").text("Logged in on another tab");
     $(".agario-profile-picture").attr("src", "mc/img/profilepic_guest.png");
+    menu.update();
   }
 
   function sendLogin() {
@@ -626,9 +667,40 @@
     Account.openEnvelope(payload, inflate).then(function (req) {
       if (!req || !req[1]) return;
       var type = req[1][0];
+      var u = acct.user;
       if (type === 11) {
-        var u = Account.parseLoginResponse(req);
-        if (u) { acct.user = u; showProfile(u); log("logged in as", u.name, "level", u.level); }
+        u = Account.parseLoginResponse(req);
+        if (u) {
+          u.boostsAt = Date.now();
+          u.timedAt = Date.now();
+          acct.user = u; showProfile(u); menu.update();
+          if (u.skin) ensureSkin("skin", u.skin.indexOf("skin_") === 0 ? "%" + u.skin.slice(5) : u.skin);
+          log("logged in as", u.name, "level", u.level);
+        }
+      } else if (type === 75 && u && req[75]) { // wallet updates (coins after free coins, boosts used, …)
+        Account.walletUpdates(req[75][0]).forEach(function (w) { u.wallet[w.productId] = w.amount; });
+        menu.update();
+      } else if (type === 81 && u && req[81]) { // settings saved: Update_user_settings_response{1 repeated User_setting}
+        (pbDecode(req[81][0])[1] || []).forEach(function (b) {
+          var s = pbDecode(b); if (s[2] && s[2][0] === 1) u.skin = pbStr(s[3] && s[3][0]);
+        });
+        menu.update();
+      } else if (type === 111 && u && req[111]) { // free coins claimed: next one in N seconds
+        var te = pbDecode(req[111][0]);
+        if (te[1]) { var ev = Account.timedEvent(te[1][0]); u.timed[ev.eventId] = ev.seconds; u.timedAt = Date.now(); }
+        menu.update();
+      } else if (type === 113 && u && req[113]) { // boost activated
+        var br = pbDecode(req[113][0]);
+        if (br[1]) {
+          var bi = Account.boostItem(br[1][0]);
+          menu.syncBoosts();
+          u.boosts = u.boosts.filter(function (x) { return x.productId !== bi.productId; });
+          if (bi.seconds > 0) u.boosts.push(bi);
+        }
+        menu.update();
+      } else if (type === 62 && u && req[62]) { // game over: refreshed stats
+        var go = pbDecode(req[62][0]);
+        if (go[5]) u.stats = Account.userStats(go[5][0]);
       } else if (type === 30) {
         var ping = pbDecode(req[30][0]);
         sendAccount(Account.pong(ping[1] ? ping[1][0] : 0));
@@ -677,7 +749,218 @@
       $(".agario-profile-name").text("Guest");
       $(".agario-profile-picture").attr("src", "mc/img/profilepic_guest.png");
     }
+    menu.update();
   }
+
+  // ------------------------------------------------------------------ menu
+  // The 2016 left column (coins, free coins, skins, boosts, shop, profile) was drawn by the
+  // 2016 Miniclip UI from its own backend. It's driven here from today's account data instead.
+  var menu = api.menu = (function () {
+    var names = {}; // localization: product_name_skin_x -> "X"
+    var BOOSTS = ["xp_boost_2x_1h", "xp_boost_2x_24h", "xp_boost_3x_1h", "xp_boost_3x_24h",
+      "mass_boost_2x_1h", "mass_boost_2x_24h", "mass_boost_3x_1h", "mass_boost_3x_24h"];
+    var overlay = null;
+
+    function $() { return window.jQuery; }
+    function user() { return !acct.kicked && acct.user; }
+    function fmt(sec) {
+      sec = Math.max(0, Math.floor(sec));
+      var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+      return (h ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" + (s < 10 ? "0" : "") + s;
+    }
+    function left(sec, at) { return sec - (Date.now() - at) / 1000; }
+    function nameOf(id) {
+      var n = names["product_name_" + id] || names[id + "_tag"];
+      if (n) return n;
+      return id.replace(/^skin_/, "").replace(/_/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); });
+    }
+    function skinImg(id) {
+      var e = skins.book.byProduct[id];
+      if (e && e.url) return e.url;
+      if (/^skin_custom/.test(id)) return CUSTOM_SKINS + id + ".png";
+      return null;
+    }
+    function hex(c) { return "#" + ("000000" + ((c || 0) >>> 0).toString(16)).slice(-6); }
+
+    // boosts keep counting down between server updates
+    function syncBoosts() {
+      var u = acct.user; if (!u) return;
+      var now = Date.now(), dt = (now - (u.boostsAt || now)) / 1000;
+      u.boosts = u.boosts.map(function (b) { return { productId: b.productId, seconds: b.seconds - dt }; })
+        .filter(function (b) { return b.seconds > 0; });
+      u.boostsAt = now;
+    }
+
+    function update() {
+      var j = $(); if (!j) return;
+      var u = user();
+      document.documentElement.classList.toggle("late-account", !!u);
+      if (!u) return;
+      j(".agario-wallet-label").text(u.wallet.coin || 0);
+      // free coins
+      var fc = left(u.timed.hourlyBonus || 0, u.timedAt);
+      j("#freeCoins").prop("disabled", fc > 0).text(fc > 0 ? "Free coins in " + fmt(fc) : "Free Coins");
+      // equipped skin on the skin button
+      var img = u.skin && skinImg(u.skin), e = u.skin && skins.book.byProduct[u.skin];
+      var $img = j("#skinButton img.circle");
+      if (u.skin && u.skin !== "skin_empty") {
+        if (img) $img.attr("src", img).css({ display: "", background: "" });
+        else $img.attr("src", "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==").css({ display: "", background: hex(e && e.color) });
+        j("#skinButton .circle.big").hide();
+      } else { $img.hide(); j("#skinButton .circle.big").show(); }
+      // boost timers
+      syncBoosts();
+      ["xp", "mass"].forEach(function (kind) {
+        var active = u.boosts.filter(function (b) { return b.productId.indexOf(kind + "_boost") === 0; })[0];
+        var el = j(kind === "xp" ? "#boostButton" : "#massButton");
+        el.find(".timer").text(active ? fmt(active.seconds) : "");
+        el.find(".circle.small").toggle(!active);
+      });
+    }
+
+    function close() { if (overlay) { overlay.remove(); overlay = null; } }
+    function open(title, body) {
+      close();
+      overlay = document.createElement("div");
+      overlay.className = "late-overlay";
+      overlay.innerHTML = '<div class="agario-panel late-dialog"><button type="button" class="close late-close">&times;</button>' +
+        '<h3 class="late-title"></h3><div class="late-body"></div></div>';
+      overlay.querySelector(".late-title").textContent = title;
+      overlay.querySelector(".late-body").appendChild(body);
+      overlay.addEventListener("click", function (e) { if (e.target === overlay || e.target.classList.contains("late-close")) close(); });
+      document.body.appendChild(overlay);
+    }
+    function el(tag, cls, text) { var d = document.createElement(tag); if (cls) d.className = cls; if (text != null) d.textContent = text; return d; }
+
+    function openSkins() {
+      var u = user(); if (!u) return;
+      var owned = Object.keys(u.wallet).filter(function (id) { return u.wallet[id] > 0 && skins.book.byProduct[id] || /^skin_custom/.test(id) && u.wallet[id] > 0; });
+      owned.sort(function (a, b) { return nameOf(a).localeCompare(nameOf(b)); });
+      var body = el("div");
+      body.appendChild(el("p", "late-hint", owned.length ? "Your skins (" + owned.length + "). Click one to use it from your next spawn." : "You don't own any skins yet."));
+      var grid = el("div", "late-grid");
+      ["skin_empty"].concat(owned).forEach(function (id) {
+        var cell = el("button", "late-item" + (u.skin === id || (!u.skin && id === "skin_empty") ? " late-in-use" : ""));
+        cell.type = "button";
+        var pic = el("div", "late-pic"), src = id === "skin_empty" ? null : skinImg(id), e = skins.book.byProduct[id];
+        if (src) pic.style.backgroundImage = "url(\"" + src + "\")";
+        else pic.style.background = id === "skin_empty" ? "#ddd" : hex(e && e.color);
+        cell.appendChild(pic);
+        cell.appendChild(el("span", "late-name", id === "skin_empty" ? "No skin" : nameOf(id) + (e && e.spine ? " (animated)" : "")));
+        cell.addEventListener("click", function () {
+          if (!sendAccount(Account.equipSkin(id))) { alert("Not connected to a server yet. Try again in a moment."); return; }
+          if (id !== "skin_empty") ensureSkin("skin", "%" + id.replace(/^skin_/, ""));
+          u.skin = id; update(); openSkins();
+        });
+        grid.appendChild(cell);
+      });
+      body.appendChild(grid);
+      open("Skins", body);
+    }
+
+    function openBoosts() {
+      var u = user(); if (!u) return;
+      syncBoosts();
+      var body = el("div");
+      body.appendChild(el("p", "late-hint", "Boosts you own. Click one to start it."));
+      var grid = el("div", "late-grid");
+      BOOSTS.forEach(function (id) {
+        var n = u.wallet[id] || 0, active = u.boosts.filter(function (b) { return b.productId === id; })[0];
+        var cell = el("button", "late-item" + (active ? " late-in-use" : ""));
+        cell.type = "button"; cell.disabled = !n && !active;
+        var pic = el("div", "late-pic");
+        pic.style.backgroundImage = "url(\"mc/img/" + (id.indexOf("xp") === 0 ? "xp" : "mass") + "boost_" + (id.indexOf("3x") > 0 ? "3x" : "2x") + "_shop.png\")";
+        cell.appendChild(pic);
+        cell.appendChild(el("span", "late-name", nameOf(id).replace(/ Tag$/, "") + (active ? " · " + fmt(active.seconds) : " · x" + n)));
+        cell.addEventListener("click", function () {
+          if (!n || active) return;
+          if (!sendAccount(Account.activateBoost(id))) { alert("Not connected to a server yet. Try again in a moment."); return; }
+          close();
+        });
+        grid.appendChild(cell);
+      });
+      body.appendChild(grid);
+      open("Boosts", body);
+    }
+
+    function openStats() {
+      var u = user(); if (!u) return;
+      var s = u.stats || {};
+      var body = el("div");
+      var t = el("table", "table late-stats");
+      [["Level", u.level], ["XP", u.xp + " / " + (xpNeeded(u.level) || "?")], ["Games played", s.gamesPlayed],
+        ["Highest mass", s.highestMass], ["Most cells eaten", s.mostCellsEaten], ["Longest time alive", fmt(s.longestTimeAlive || 0)],
+        ["Total mass eaten", s.massConsumed], ["All-time score", s.allTimeScore]].forEach(function (r) {
+        var tr = el("tr"); tr.appendChild(el("td", null, r[0])); tr.appendChild(el("td", "late-val", r[1] == null ? "-" : String(r[1]))); t.appendChild(tr);
+      });
+      body.appendChild(t);
+      open(u.name || "Profile", body);
+    }
+
+    function claimFreeCoins() {
+      var u = user(); if (!u) return;
+      if (left(u.timed.hourlyBonus || 0, u.timedAt) > 0) return;
+      if (!sendAccount(Account.claimTimed("hourlyBonus"))) alert("Not connected to a server yet. Try again in a moment.");
+    }
+
+    // The 2016 buttons open the 2016 shop/profile (dead backend: it locks up). Take the clicks first.
+    var routes = [
+      ["#freeCoins", claimFreeCoins], ["#openShopBtn", openSkins], ["#skinButton", openSkins],
+      ["#boostButton", openBoosts], ["#massButton", openBoosts], [".agario-profile-picture", openStats],
+      [".agario-profile-name", openStats], [".agario-wallet-plus", function () {}]
+    ];
+    document.addEventListener("click", function (e) {
+      if (!e.target || !e.target.closest) return;
+      for (var i = 0; i < routes.length; i++) {
+        if (e.target.closest(routes[i][0])) {
+          e.stopImmediatePropagation(); e.preventDefault();
+          if (user()) routes[i][1]();
+          return;
+        }
+      }
+    }, true);
+    document.addEventListener("keydown", function (e) { if (e.keyCode === 27 && overlay) close(); }, true);
+
+    var css = document.createElement("style");
+    css.textContent =
+      "#blocker,#coins-blocker,.agario-wallet-plus{display:none!important}" +
+      "#freeCoins[disabled]{opacity:.75}" +
+      ".agario-profile-picture,.agario-profile-name{cursor:pointer}" +
+      ".late-overlay{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center}" +
+      ".late-dialog{position:relative;width:560px;max-width:calc(100vw - 32px);max-height:80vh;overflow:auto;padding:16px 20px;margin:0}" +
+      ".late-close{position:absolute;right:12px;top:8px}.late-title{margin:0 0 6px;text-align:center}.late-hint{color:#777;text-align:center}" +
+      ".late-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:10px}" +
+      ".late-item{border:2px solid #ddd;border-radius:6px;background:#fff;padding:6px;cursor:pointer;display:flex;flex-direction:column;align-items:center}" +
+      ".late-item:hover{border-color:#5bc0de}.late-item[disabled]{opacity:.4;cursor:default}.late-in-use{border-color:#5cb85c}" +
+      ".late-pic{width:72px;height:72px;border-radius:50%;background-size:cover;background-position:center}" +
+      ".late-name{font-size:12px;margin-top:4px;text-align:center;word-break:break-word}" +
+      ".late-stats td{padding:4px 8px}.late-val{text-align:right;font-weight:bold}";
+    (document.head || document.documentElement).appendChild(css);
+
+    setInterval(function () { if (user()) update(); }, 1000);
+
+    // a way back to today's site (agar.io redirects here otherwise)
+    document.addEventListener("DOMContentLoaded", function () {
+      var f = document.querySelector(".tosBox.left center");
+      if (!f) return;
+      f.appendChild(document.createTextNode(" | "));
+      var a = el("a", "text-muted", "Modern agar.io");
+      a.href = "/?modern";
+      f.appendChild(a);
+    });
+
+    // product names (optional)
+    var cidP = null;
+    function loadNames(cid) {
+      if (cidP) return; cidP = cid;
+      fetch(CONFIG_BASE + cid + "/en_client_text.json").then(function (r) { return r.json(); }).then(function (j) {
+        var t = j && (j.texts || j.strings || j);
+        if (t && typeof t === "object") for (var k in t) if (typeof t[k] === "string") names[k] = t[k];
+      }).catch(function () {});
+    }
+
+    return { update: update, syncBoosts: syncBoosts, loadNames: loadNames, openSkins: openSkins, openBoosts: openBoosts, openStats: openStats };
+  })();
 
   // The 2016 page's own login code targets dead APIs (Facebook Graph v2.2, Google+).
   // These properties make window.facebookLogin / fbAsyncInit / gapiAsyncInit ours,
@@ -785,7 +1068,8 @@
   (function () {
     var css = document.createElement("style");
     // (the 2016 ad slots stay empty too)
-    css.textContent = ".agario-panel-freecoins,.agario-shop-panel,.agario-wallet-container,#advertisement,#adsBottom{display:none!important}" +
+    css.textContent = "html:not(.late-account) .agario-panel-freecoins,html:not(.late-account) .agario-shop-panel," +
+      "html:not(.late-account) .agario-wallet-container,#advertisement,#adsBottom{display:none!important}" +
       // today's XP numbers (e.g. 328366/500000) don't fit the 2016 bar at its font size
       ".agario-exp-bar .progress-bar-text{font-size:11px;letter-spacing:-.2px;white-space:nowrap}";
     (document.head || document.documentElement).appendChild(css);
