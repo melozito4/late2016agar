@@ -620,6 +620,15 @@
   function adaptConfigFor2016(json) {
     var gc = json.gameConfig || {};
     if (!gc["Default Settings - Localization"]) gc["Default Settings - Localization"] = [{ key: "defaultLanguage", value: "en" }];
+    // 2016 skins carry their shop tab ("PREMIUM", "VETERAN"…); today it comes from skinType through
+    // "Visual - Tabs Associations". The 2016 UI matches tabs by substring, except VETERAN (exact).
+    var assoc = {};
+    (gc["Visual - Tabs Associations"] || []).forEach(function (a) { (assoc[a.skinType] = assoc[a.skinType] || []).push(a.tabDescription); });
+    (gc["Shop - Skins"] || []).forEach(function (s) {
+      if (s.tab != null) return;
+      var t = assoc[s.skinType];
+      s.tab = !t ? String(s.skinType || "") : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.join("|");
+    });
     files2016.config = blobUrl(json);
   }
   var textsP = null;
