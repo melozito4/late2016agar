@@ -808,6 +808,20 @@
       if (typeof url === "object") { opts = url; url = opts.url; }
       opts = opts || {};
       url = String(url || "");
+      if (/\/findServer$/.test(url) && document.hidden) {
+        // In a background tab the core stops sending, the server drops the idle socket after
+        // a few seconds and the UI would reconnect right away, again and again. Wait to be visible.
+        var self = this, args = arguments;
+        var d0 = $.Deferred();
+        var onVis = function () {
+          if (document.hidden) return;
+          document.removeEventListener("visibilitychange", onVis);
+          $.ajax.apply(self, args).then(d0.resolve, d0.reject);
+        };
+        document.addEventListener("visibilitychange", onVis);
+        log("findServer deferred until the tab is visible");
+        return d0.promise();
+      }
       if (/\/findServer$/.test(url)) {
         var rm = splitRegionMode(opts.data);
         state.region = rm.region; state.mode = rm.mode;
