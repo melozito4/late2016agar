@@ -84,7 +84,46 @@ function rot(e) {
 - O pacote 16 de 2016 (`jc()` em `agario.core.pretty.js.js:4560`) tem o mesmo formato que o atual
   e já salta o byte `ext`. A única diferença: não salta os 4 bytes de `ext & 0x04`.
 
-## 8. Por confirmar
+## 8. Conta (opcode 102, protobuf) — confirmado com login Google
+
+- Os dois sentidos levam `66 <Envelope>`. `Envelope{1 contentType (1 = sem compressão), 2 Req, 3 bytes zlib, 4 tamanho}`.
+- `Req{1 type, <type> payload}`. Tipos usados: 10 login, 11 resposta, 20 disconnect, 30 ping → responder 31 pong
+  com o mesmo `pingId`, 62 game over.
+- `Login_request{1 realm (2 Facebook, 4 Google), 2 Device{1 platform=5, 2 "3.11.29", 3 0, 4 0}, 3 Tokens{1 auth}}`.
+  `auth` é o `accessToken` do Facebook ou o `id_token` do Google (`gapi.auth2`).
+- `Login_response` campo 7 `User_info{1 userId, 2 displayName, 3 xp, 4 level, 8 Realm_info{3 avatarUrl}}`.
+- `Disconnect{1 reason}`: reason 3 = a mesma conta fez login noutro socket.
+- O esquema de 2016 (UI da Miniclip de 2016) é incompatível (Login_request.authToken passou a mensagem
+  Tokens, Login_response reorganizado, carteira, etc.): o shim trata a conta e não passa o 102 ao core.
+- O core de 2016 chama `window.logout()` ao receber o opcode 104 (é descartado).
+
+## 9. Party
+
+- Criar: `POST v4/createToken` com `{1 {1 "EU-London:party", 2 ""}}` → `{"token":"ABC123"}`.
+- Servidor: `POST v4/getToken` com `{1 {1 região, 2 ":party"}, 3 {1 token}}` → `{"endpoints":…, "status":"ok"}`
+  (404 se o código não existir).
+- WebSocket: `wss://<endpoint>?party_id=<token>`.
+
+## 10. Skins
+
+- `GET <master>/getLatestID` → id da config (ex. 10935).
+- `https://configs-web.agario.miniclippt.com/live/v15/<id>/GameConfiguration.json` → `gameConfig`:
+  - `Gameplay - Equippable Skins`: `productId` `skin_x` → registado como `%x`, imagem `<base>/<image>`
+    (`base` do `checksums/_manifestBase.json`). `uses_spine` = animada, sem imagem estática.
+  - `Gameplay - Free Skins`: por nome (ex. `poland`).
+  - `Gameplay - XP to Level`: `xpToNextLevel` por nível.
+- Skins personalizadas `%custom_…`: `https://configs.agario.miniclippt.com/live/custom_skins/skin_custom_….png`
+  (cor no `.meta`).
+- Core de 2016: `core.registerSkin(nome, nomeRegisto, url, flags, cor)`, a mesma assinatura de hoje.
+
+## 11. Outras diferenças encontradas a jogar
+
+- O servidor nunca manda o nome da tua própria célula; o shim acrescenta-o.
+- `ext & 0x04` só aparece na tua célula: os 4 bytes são o teu player id.
+- `50` (pie de Teams): 7 bytes por equipa (f32 + 3), o core de 2016 lê só o f32.
+- `103`, `161`, `242`, `69`: descartados.
+
+## 12. Por confirmar
 
 - Se 18 roda mesmo a chave de entrada.
 - O formato exato do `49` no core de 2016 (assumido: `u32 count, (u32 id, nome\0)`).
