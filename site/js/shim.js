@@ -622,13 +622,25 @@
     if (!gc["Default Settings - Localization"]) gc["Default Settings - Localization"] = [{ key: "defaultLanguage", value: "en" }];
     // 2016 skins carry their shop tab ("PREMIUM", "VETERAN"…); today it comes from skinType through
     // "Visual - Tabs Associations". The 2016 UI matches tabs by substring, except VETERAN (exact).
-    var assoc = {};
+    // Prices: 2016 items have type (SOFT = coins, INAPP = money, REWARD = level-up) and originId (the
+    // purchase id); today's skins point at the sheet and row instead (referenceSheet/referenceValue).
+    // Skins that can't be bought in the shop (promotional, offer bundles, animated) go to a tab that
+    // isn't shown, so they only appear under Owned.
+    var assoc = {}, soft = {}, spine = {};
     (gc["Visual - Tabs Associations"] || []).forEach(function (a) { (assoc[a.skinType] = assoc[a.skinType] || []).push(a.tabDescription); });
+    (gc["Wallet - Soft Purchases"] || []).forEach(function (p) { soft[p.id] = p; });
+    (gc["Gameplay - Equippable Skins"] || []).forEach(function (e) { if (!e.image || e.image === "uses_spine") spine[e.productId] = 1; });
     (gc["Shop - Skins"] || []).forEach(function (s) {
+      var sheet = s.referenceSheet;
+      if (s.type == null) s.type = sheet === "Wallet - Soft Purchases" ? "SOFT" : sheet === "Gameplay - XP to Level" ? "REWARD" : "WALLET";
+      if (s.originId == null) s.originId = s.referenceValue;
       if (s.tab != null) return;
+      var buyable = s.visibility === "default" && !spine[s.productIdToQuantify] &&
+        (s.type === "SOFT" ? !!soft[s.originId] : s.type === "REWARD");
       var t = assoc[s.skinType];
-      s.tab = !t ? String(s.skinType || "") : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.join("|");
+      s.tab = !buyable ? "HIDDEN" : !t ? String(s.skinType || "") : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.join("|");
     });
+    (gc["Shop - Boost Items"] || []).forEach(function (b) { if (b.type == null) b.type = soft[b.purchaseId] ? "SOFT" : "INAPP"; });
     files2016.config = blobUrl(json);
   }
   var textsP = null;
