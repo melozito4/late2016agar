@@ -89,6 +89,94 @@ test("leaderboard 53 becomes 49 with cached names", () => {
   assert.strictEqual(toHex(b), "31" + "01000000" + "00000000" + "416c6900");
 });
 
+test("protobuf: encode/decode round trip, nested and large varints", () => {
+  const b = L.pbEncode([[1, "v", 300], [2, "s", "héllo"], [3, "m", [[1, "v", 4294967295]]], [4, "v", 0]]);
+  const d = L.pbDecode(b);
+  assert.strictEqual(d[1][0], 300);
+  assert.strictEqual(Buffer.from(d[2][0]).toString("utf8"), "héllo");
+  assert.strictEqual(L.pbDecode(d[3][0])[1][0], 4294967295);
+  assert.strictEqual(d[4][0], 0);
+  assert.throws(() => L.pbDecode(new Uint8Array([0x0a, 5, 1])));
+});
+
+test("bouncer bodies match what today's master accepted (findServer / getToken)", () => {
+  assert.strictEqual(toHex(L.bouncerBody("EU-London", ":ffa")), "0a110a0945552d4c6f6e646f6e12043a666661");
+  // getToken body that returned status ok in the live test
+  assert.strictEqual(toHex(L.bouncerBody("EU-London", ":party", "89HGXU")),
+    "0a130a0945552d4c6f6e646f6e12063a7061727479" + "1a08" + "0a06" + Buffer.from("89HGXU").toString("hex"));
+  // createToken: region carries the mode, gamemode empty
+  assert.strictEqual(toHex(L.bouncerBody("EU-London:party", "")), "0a130a0f45552d4c6f6e646f6e3a70617274791200");
+});
+
+test("login request follows today's schema (Envelope > Req type 10 > Login_request)", () => {
+  const env = L.pbDecode(L.Account.loginRequest("google", "tok123"));
+  assert.strictEqual(env[1][0], 1); // uncompressed
+  const req = L.pbDecode(env[2][0]);
+  assert.strictEqual(req[1][0], 10);
+  const lr = L.pbDecode(req[10][0]);
+  assert.strictEqual(lr[1][0], 4); // realm Google
+  const dev = L.pbDecode(lr[2][0]);
+  assert.strictEqual(dev[1][0], 5);
+  assert.strictEqual(Buffer.from(dev[2][0]).toString(), "3.11.29");
+  assert.strictEqual(Buffer.from(L.pbDecode(lr[3][0])[1][0]).toString(), "tok123");
+  assert.strictEqual(L.pbDecode(L.pbDecode(L.Account.loginRequest("facebook", "x"))[2][0])[10] && L.pbDecode(L.pbDecode(L.pbDecode(L.Account.loginRequest("facebook", "x"))[2][0])[10][0])[1][0], 2);
+});
+
+test("login response: user info is read from field 7", async () => {
+  const ui = [[1, "s", "uid9"], [2, "s", "Zé"], [3, "v", 120], [4, "v", 7], [8, "m", [[1, "v", 4], [3, "s", "https://a/b.png"]]]];
+  const payload = L.pbEncode([[1, "v", 1], [2, "m", [[1, "v", 11], [11, "m", [[2, "v", 0], [7, "m", ui]]]]]]);
+  const req = await L.Account.openEnvelope(payload);
+  assert.strictEqual(req[1][0], 11);
+  assert.deepStrictEqual(L.Account.parseLoginResponse(req), { userId: "uid9", name: "Zé", xp: 120, level: 7, avatar: "https://a/b.png" });
+});
+
+test("account messages from the server go to onApp, not to the 2016 core", () => {
+  const t = new L.Translator("x/y");
+  t.fromServer(hex("f100000000" + VER));
+  let got = null;
+  t.onApp = (p) => { got = toHex(p); };
+  const r = t.fromServer(L.xorInPlace(hex("66" + "0801"), t.inKey));
+  assert.strictEqual(r.toCore.length, 0);
+  assert.strictEqual(got, "0801");
+  // and the core's own 102 packets are dropped
+  assert.strictEqual(t.fromCore(hex("660102")).toServer.length, 0);
+});
+
+test("onReady fires after the key and can queue the login", () => {
+  const t = new L.Translator("web-arenas-live-v25-0.agario.miniclippt.com/eu-west-2/35-176-112-75");
+  t.onReady = (res) => res.toServer.push(t.sendApp(new Uint8Array([8, 1])));
+  const r = t.fromServer(hex("f1cac16c4d" + VER));
+  assert.strictEqual(r.toServer.length, 1);
+  assert.strictEqual(r.toServer[0].length, 3);
+});
+
+test("skin book: equippable, spine-less, free skins, manifest base", () => {
+  const sb = new L.SkinBook();
+  sb.load({
+    "Gameplay - Equippable Skins": [
+      { cellColor: "0x004F0F00", image: "Banana.png", productId: "skin_banana" },
+      { cellColor: "0x0", image: "uses_spine", productId: "skin_alien" },
+      { cellColor: "0x0", image: "grey_square.png", productId: "skin_empty" }],
+    "Gameplay - Free Skins": [{ id: "Poland", image: "poland.png", showName: "YES" }, { id: "doge", image: "doge.png", showName: "NO" }]
+  }, "https://c/live/v15/", { "Banana.png": 10900 }, "10935");
+  assert.deepStrictEqual(sb.byName["%banana"], { url: "https://c/live/v15/10900/Banana.png", color: 0x004f0f00 });
+  assert.strictEqual(sb.byName["%alien"], undefined);
+  assert.strictEqual(sb.byName["%empty"], undefined);
+  assert.deepStrictEqual(sb.free.poland, { url: "https://c/live/v15/10935/poland.png", showName: true });
+  assert.strictEqual(sb.free.doge.showName, false);
+});
+
+test("onCell sees skins and names of every cell", () => {
+  const t = new L.Translator("x/y");
+  const seen = [];
+  t.onCell = (s, n) => seen.push([s && Buffer.from(s).toString(), n && Buffer.from(n).toString()]);
+  // cell 1 with skin "%banana" and name "bob"; cell 2 name only
+  const pkt = hex("10" + "0000" + "01000000" + "00000000" + "00000000" + "2000" + "0c" + Buffer.from("%banana\0bob\0").toString("hex")
+    + "02000000" + "00000000" + "00000000" + "2000" + "08" + Buffer.from("al\0").toString("hex") + "00000000" + "0000");
+  t._cells(pkt);
+  assert.deepStrictEqual(seen, [["%banana", "bob"], [null, "al"]]);
+});
+
 // Mirrors jc() in the 2016 core (agario.core.pretty.js.js:4560).
 function assertParses2016(u8) {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);

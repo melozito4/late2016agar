@@ -432,13 +432,13 @@ var presetGameMode = "";
 </script>
 <footer class="tosBox left">
 <center>
-<a href="/ffa/" class="text-muted" data-itr="page_gamemode_ffa" title="Free-for-all action: eat other players to be the biggest cell on the block!"></a>
+<a href="#" onclick="MC.setGameMode('');return false;" class="text-muted" data-itr="page_gamemode_ffa" title="Free-for-all action: eat other players to be the biggest cell on the block!"></a>
 |
-<a href="/teams/" class="text-muted" data-itr="page_gamemode_teams" title="Join up for team mode group action: co-operate, compete, eat!"></a>
+<a href="#" onclick="MC.setGameMode(':teams');return false;" class="text-muted" data-itr="page_gamemode_teams" title="Join up for team mode group action: co-operate, compete, eat!"></a>
 |
-<a href="/experimental/" class="text-muted" data-itr="page_gamemode_experimental" title="Experimental game mode with a strange new food-producing virus."></a>
+<a href="#" onclick="MC.setGameMode(':experimental');return false;" class="text-muted" data-itr="page_gamemode_experimental" title="Experimental game mode with a strange new food-producing virus."></a>
 |
-<a href="/party/" class="text-muted" data-itr="page_party" title="Play with your friends! Create your own private room and invite friends!"></a>
+<a href="#" onclick="MC.setGameMode(':party');return false;" class="text-muted" data-itr="page_party" title="Play with your friends! Create your own private room and invite friends!"></a>
 </center>
 </footer>
 <footer class="tosBox right">
@@ -497,5 +497,6 @@ function resize(){
 }
 resize();
 </script>
+<script async defer crossorigin="anonymous" src="https://connect.facebook.net/en_US/sdk.js"></script>
 </body>
 </html>
