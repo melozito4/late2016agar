@@ -383,6 +383,14 @@
   // encode: fields = [[num, "v"|"s"|"b"|"m", value], ...]  ("m" value = nested fields)
   function pbVarint(out, v) {
     v = Number(v);
+    if (v < 0) { // negative int32: 10-byte two's complement
+      var lo = v >>> 0, k;
+      for (k = 0; k < 4; k++) { out.push((lo & 127) | 128); lo >>>= 7; }
+      out.push((lo & 15) | 0x70 | 128);
+      for (k = 0; k < 4; k++) out.push(255);
+      out.push(1);
+      return;
+    }
     while (v > 127) { out.push((v % 128) | 128); v = Math.floor(v / 128); }
     out.push(v);
   }
@@ -697,6 +705,7 @@
       if (!req || !req[1]) return;
       var type = req[1][0];
       var u = acct.user;
+      try { ui2016.fromServer(type, req); } catch (e) { console.warn("[late2016] 2016 UI bridge", type, e); }
       if (type === 11) {
         u = Account.parseLoginResponse(req);
         if (u) {
@@ -741,6 +750,128 @@
       } else log("account message type", type);
     }).catch(function (e) { console.warn("[late2016] account message", e); });
   }
+
+  function ui2016Active() {
+    try { return !!(acct.user && !acct.kicked && window.MC && window.MC.isUserLoggedIn && window.MC.isUserLoggedIn()); } catch (e) { return false; }
+  }
+
+  // ------------------------------------------------------ 2016 shop bridge
+  // The 2016 Miniclip UI (mc/agario.js: shop, skins, boosts, free coins) speaks the 2016
+  // account protocol: it gets envelopes through MC.onMobileData() and sends them through
+  // core.proxyMobileData(). Most of today's schema is the same; what changed is translated:
+  // - User_wallet_item: 2016 {1 productId, 2 quantity}, today {1 type, 2 productId, 3 amount}
+  // - Product_update:   2016 {1 origin, 2 productId, 3 finalAmount, 4 deltaAmount, 5 type},
+  //                     today {1 origin, 2 User_wallet_item, ...}
+  // - User_info field 8 (2016 questsCompleted, today a message), Login_response realm (Google 3 vs 4)
+  // - wallet updates arrive as type 75 today, 77 in 2016
+  // Login and pings stay with the shim (today's Login_request is different and already handled).
+  var ui2016 = api.ui2016 = (function () {
+    var lastLogin = null, deliverTimer = null;
+
+    function deliverRaw(type, payload) {
+      if (!window.MC || typeof window.MC.onMobileData !== "function") return false;
+      var env = pbEncode([[1, "v", 1], [2, "m", [[1, "v", type], [type, "b", payload]]]]);
+      log("-> 2016 UI", type, env.length + "b");
+      window.MC.onMobileData(env);
+      return true;
+    }
+    function deliver(type, payloadFields) { return deliverRaw(type, pbEncode(payloadFields)); }
+
+    function walletItem(b) { // today's User_wallet_item -> 2016
+      var w = Account.walletItem(b);
+      return [[1, "s", w.productId], [2, "v", w.amount]];
+    }
+    function productUpdate(b) { // today's Product_update -> 2016
+      var p = pbDecode(b), item = p[2] && p[2][0] instanceof Uint8Array ? Account.walletItem(p[2][0]) : { productId: "", amount: 0 };
+      var u = acct.user, before = u && u.wallet && u.wallet[item.productId] || 0;
+      if (DEBUG) log("product update", JSON.stringify(Object.keys(p)), item.productId, item.amount);
+      return [[1, "v", p[1] ? p[1][0] : 0], [2, "s", item.productId], [3, "v", item.amount],
+        [4, "v", item.amount - before], [5, "v", 0]];
+    }
+    function list(arr, fn, num) { return (arr || []).map(function (b) { return [num, "m", fn(b)]; }); }
+    function passList(arr, num) { return (arr || []).map(function (b) { return [num, "b", b]; }); }
+
+    function loginResponse(lr, cid) {
+      var ui = lr[7] ? pbDecode(lr[7][0]) : {};
+      var v = function (o, n, d) { return o[n] ? o[n][0] : d; };
+      var userInfo = [[1, "s", pbStr(v(ui, 1))], [2, "s", pbStr(v(ui, 2))], [3, "v", v(ui, 3, 0)], [4, "v", v(ui, 4, 1)],
+        [5, "v", 0], [6, "v", 1], [7, "v", 0], [8, "v", 0]];
+      return [[1, "v", acct.provider === "google" ? 3 : 2], [3, "v", 0], [5, "v", Number(cid) || 0],
+        [6, "m", [[1, "s", ""], [2, "v", 0], [3, "v", 0]]],
+        [7, "m", userInfo],
+        [8, "b", lr[8] ? lr[8][0] : new Uint8Array(0)]]
+        .concat(list(lr[9], walletItem, 9), passList(lr[10], 10), passList(lr[11], 11), passList(lr[12], 12))
+        .concat([[13, "m", []], [14, "s", ""], [15, "m", []]]);
+    }
+
+    // the UI needs its own config loaded before it can take the user: retry until it says logged in
+    function deliverLogin() {
+      clearTimeout(deliverTimer);
+      if (!lastLogin) return;
+      var tries = 0;
+      (function attempt() {
+        latestConfigId().then(function (cid) {
+          if (!lastLogin) return;
+          var ok = false;
+          try { ok = deliver(11, loginResponse(lastLogin, cid)) && window.MC.isUserLoggedIn && window.MC.isUserLoggedIn(); } catch (e) { log("2016 login", e); }
+          if (ok) { log("2016 UI logged in"); return; }
+          if (++tries < 30) deliverTimer = setTimeout(attempt, 1000);
+        });
+      })();
+    }
+
+    function fromServer(type, req) {
+      var b = req[type] && req[type][0];
+      switch (type) {
+        case 11:
+          lastLogin = b ? pbDecode(b) : null;
+          deliverLogin();
+          return;
+        case 75: // Wallet_updates{2 repeated Product_update}
+          if (b) deliver(77, [[1, "s", "web"]].concat(list(pbDecode(b)[2], productUpdate, 2)));
+          return;
+        case 71: { // Soft_purchase_response{1 result, 2 purchaseId, 3 repeated Product_update}
+          if (!b) return;
+          var sp = pbDecode(b);
+          if (DEBUG) log("soft purchase response", JSON.stringify(Object.keys(sp)), sp[1] && sp[1][0]);
+          deliver(71, [[1, "v", sp[1] ? sp[1][0] : 0], [2, "b", sp[2] ? sp[2][0] : new Uint8Array(0)]].concat(list(sp[3], productUpdate, 3)));
+          return;
+        }
+        case 111: case 113: { // activate timed event / boost: {1 item, 2 repeated Product_update}
+          if (!b) return;
+          var r = pbDecode(b);
+          deliver(type, (r[1] ? [[1, "b", r[1][0]]] : []).concat(list(r[2], productUpdate, 2)));
+          return;
+        }
+        case 62: { // game over: today's stats are field 5, 2016 wants them in 4
+          if (!b) return;
+          var go = pbDecode(b);
+          deliver(62, [[1, "v", 0], [2, "v", 0], [4, "b", go[5] ? go[5][0] : new Uint8Array(0)], [5, "m", []]]);
+          return;
+        }
+        case 81: case 116: case 20: // same schema: pass the payload as it came
+          if (b) deliverRaw(type, b);
+          return;
+      }
+    }
+
+    // 2016 UI -> server
+    function hookCore(core) {
+      if (!core || !core.proxyMobileData || core.proxyMobileData.__late) return;
+      core.proxyMobileData = function (bytes) {
+        var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), type = 0;
+        try { var env = pbDecode(u8), q = env[2] ? pbDecode(env[2][0]) : null; type = q && q[1] ? q[1][0] : 0; } catch (e) {}
+        if (type === 10 || type === 30 || type === 31) return; // login and pings: done by the shim
+        log("2016 UI ->", type);
+        if (!sendAccount(u8)) log("2016 UI message dropped (not connected)", type);
+      };
+      core.proxyMobileData.__late = true;
+    }
+
+    function logout() { lastLogin = null; clearTimeout(deliverTimer); }
+
+    return { fromServer: fromServer, hookCore: hookCore, logout: logout, loginResponse: loginResponse, deliver: deliver };
+  })();
 
   function xpNeeded(level) {
     var t = acct.xpTable;
@@ -825,7 +956,7 @@
       var j = $(); if (!j) return;
       var u = user();
       document.documentElement.classList.toggle("late-account", !!u);
-      if (!u) return;
+      if (!u || ui2016Active()) return; // the 2016 UI draws its own menu once it has the user
       j(".agario-wallet-label").text(u.wallet.coin || 0);
       // free coins
       var fc = left(u.timed.hourlyBonus || 0, u.timedAt);
@@ -945,7 +1076,7 @@
       [".agario-profile-name", openStats], [".agario-wallet-plus", function () {}]
     ];
     document.addEventListener("click", function (e) {
-      if (!e.target || !e.target.closest) return;
+      if (!e.target || !e.target.closest || ui2016Active()) return;
       for (var i = 0; i < routes.length; i++) {
         if (e.target.closest(routes[i][0])) {
           e.stopImmediatePropagation(); e.preventDefault();
@@ -1070,6 +1201,7 @@
   own("logout", function () {
     try { if (acct.provider === "facebook" && window.FB) window.FB.logout(function () {}); } catch (e) {}
     try { if (acct.provider === "google" && auth2) auth2.signOut(); } catch (e2) {}
+    ui2016.logout();
     clearLogin();
   }, true);
 
@@ -1287,9 +1419,11 @@
     var origConnect = core.connect.bind(core);
     core.connect = function (url) {
       try { core.disableIntegrityChecks(true); } catch (e) {}
+      ui2016.hookCore(core);
       return origConnect(url);
     };
     core.connect.__late = true;
+    ui2016.hookCore(core);
     clearInterval(coreTimer);
   }, 100);
 
