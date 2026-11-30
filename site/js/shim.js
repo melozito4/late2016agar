@@ -605,10 +605,67 @@
     window.EnvConfig.config_url = CONFIG_BASE.replace(/\/$/, "");
   }
 
+  // The 2016 UI loads GameConfiguration.json and <lang>_text.json itself (XHR). Today's files need
+  // small changes for it, so it gets adapted copies (blob: URLs) in their place:
+  // - config: "Default Settings - Localization" (defaultLanguage) no longer exists;
+  // - texts: en_text.json is now a list of {k, v}; en_client_text.json still has the 2016 map
+  //   format and the 2016 keys, minus three that are filled in here.
+  var files2016 = {};
+  var TEXTS_2016_MISSING = {
+    menu_skin_activation_subtitle: "Skin activated",
+    menu_skin_activation_info: "You can change your skin at any time in the Skins menu.",
+    menu_main_gifts: "Gifts"
+  };
+  function blobUrl(obj) { return URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: "application/json" })); }
+  function adaptConfigFor2016(json) {
+    var gc = json.gameConfig || {};
+    if (!gc["Default Settings - Localization"]) gc["Default Settings - Localization"] = [{ key: "defaultLanguage", value: "en" }];
+    files2016.config = blobUrl(json);
+  }
+  var textsP = null;
+  function clientTexts(cid) {
+    if (!textsP) textsP = fetch(CONFIG_BASE + cid + "/en_client_text.json").then(function (r) { return r.json(); }).then(function (j) {
+      var t = j && j.texts;
+      if (t && typeof t === "object" && !Array.isArray(t)) {
+        for (var k in TEXTS_2016_MISSING) if (t[k] == null) t[k] = TEXTS_2016_MISSING[k];
+        files2016.texts = blobUrl(j);
+      }
+      return j;
+    });
+    return textsP;
+  }
+  var configP = null;
+  function configJson() {
+    if (!configP) configP = latestConfigId().then(function (cid) {
+      return fetch(CONFIG_BASE + cid + "/GameConfiguration.json").then(function (r) { return r.json(); }).then(function (j) {
+        try { adaptConfigFor2016(j); } catch (e) { console.warn("[late2016] 2016 config adapt", e); }
+        return j;
+      });
+    });
+    return configP;
+  }
+  // what the 2016 UI's getLatestID waits for: the id, once the adapted files are ready
+  function configFor2016() {
+    return latestConfigId().then(function (cid) {
+      return Promise.all([configJson(), clientTexts(cid)]).catch(function (e) { console.warn("[late2016] 2016 files", e); })
+        .then(function () { return cid; });
+    });
+  }
+  (function () {
+    var open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      if (typeof url === "string" && url.indexOf(CONFIG_BASE) === 0) {
+        if (files2016.config && /\/GameConfiguration\.json$/.test(url)) arguments[1] = files2016.config;
+        else if (files2016.texts && /\/en_text\.json$/.test(url)) arguments[1] = files2016.texts;
+      }
+      return open.apply(this, arguments);
+    };
+  })();
+
   function loadSkinConfig() {
     latestConfigId().then(function (cid) {
       return Promise.all([
-        fetch(CONFIG_BASE + cid + "/GameConfiguration.json").then(function (r) { return r.json(); }),
+        configJson(),
         fetch(CONFIG_BASE + cid + "/checksums/_manifestBase.json").then(function (r) { return r.json(); }).catch(function () { return { assets: [] }; }),
         cid
       ]);
@@ -1121,7 +1178,7 @@
     var cidP = null;
     function loadNames(cid) {
       if (cidP) return; cidP = cid;
-      fetch(CONFIG_BASE + cid + "/en_client_text.json").then(function (r) { return r.json(); }).then(function (j) {
+      clientTexts(cid).then(function (j) {
         var t = j && (j.texts || j.strings || j);
         if (t && typeof t === "object") for (var k in t) if (typeof t[k] === "string") names[k] = t[k];
       }).catch(function () {});
@@ -1207,6 +1264,9 @@
 
   // From the 2nd death on, the 2016 stats screen asks for a full-screen ad (requestAds)
   // and waits for it to end; with no ad code that left the menu stuck. Report it done.
+  // TapResearch's survey SDK isn't loaded (master.js's TRModule calls it when a user logs in)
+  if (!window.TapResearch) window.TapResearch = { init: function () {}, showSurvey: function () {}, hasSurvey: function () { return false; } };
+
   window.requestAds = function () {
     setTimeout(function () { try { window.MC.notifyFullscreenAdFinished(); } catch (e) {} }, 0);
   };
@@ -1333,7 +1393,7 @@
         return reply(opts, fetch(CFG.master + "/info").then(function (r) { return r.json(); }));
       }
       if (/gc\.agar\.io/.test(url)) return reply(opts, Promise.resolve(countryFromLocale() + " "));
-      if (/\/getLatestID$/.test(url)) return reply(opts, latestConfigId());
+      if (/\/getLatestID$/.test(url)) return reply(opts, configFor2016());
       if (/\/elections\//.test(url)) return reply(opts, Promise.reject(new Error("not available: " + url)));
       return orig.apply(this, arguments);
     };
