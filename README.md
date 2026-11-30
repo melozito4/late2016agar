@@ -29,6 +29,7 @@ userscript or a Chrome extension (Manifest V3).
   today's server yet. Coins for real money are off (the coins screen is empty): the 2016 payment flow
   can't be checked against today's backend.
 - Offerwall, video and survey coins (the extra Free Coins buttons) don't work.
+- Today's promotions (popups with offers) are off, for the same reason as the coins screen.
 - One login per account: if the same account logs in on another tab, this one becomes a guest
   ("Logged in on another tab") instead of both tabs kicking each other forever.
 - Captcha: if the server ever rejects the session, the client can't show it.

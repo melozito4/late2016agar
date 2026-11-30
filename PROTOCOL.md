@@ -161,6 +161,7 @@ function rot(e) {
     `referenceSheet`/`referenceValue`: Soft Purchases = SOFT, XP to Level = REWARD);
     as que não se compram ficam num tab escondido (só aparecem em Owned);
   - boosts: `type` SOFT quando há preço em moedas; `Shop - Coins` vazio (dinheiro real desligado);
+  - `PromotionSystemConfiguration.plist`: lista vazia (as promoções de hoje são ofertas a dinheiro);
   - textos: `en_text.json` passou a lista `{k, v}`; `en_client_text.json` mantém o mapa de 2016.
 - Imagens: em 2016 vinham do próprio agar.io. Agora vêm do jsDelivr/extensão e dos servidores da
   Miniclip (todos com CORS) e levam `crossOrigin="anonymous"`, senão o OpenFL não lê os píxeis.

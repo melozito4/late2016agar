@@ -677,12 +677,16 @@
         .then(function () { return cid; });
     });
   }
+  // Today's promotions (popups with real-money "Buy Now" offers) would go through the 2016 payment
+  // flow too: the 2016 promotion system gets an empty list.
+  var NO_PROMOS = URL.createObjectURL(new Blob(['<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><array/></plist>'], { type: "text/xml" }));
   (function () {
     var open = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function (method, url) {
       if (typeof url === "string" && url.indexOf(CONFIG_BASE) === 0) {
         if (files2016.config && /\/GameConfiguration\.json$/.test(url)) arguments[1] = files2016.config;
         else if (files2016.texts && /\/en_text\.json$/.test(url)) arguments[1] = files2016.texts;
+        else if (/\/PromotionSystemConfiguration\.plist$/.test(url)) arguments[1] = NO_PROMOS;
       }
       return open.apply(this, arguments);
     };
