@@ -761,10 +761,16 @@
   })();
 
   // ---- keep the page on /late2016 (the 2016 party UI rewrites the URL to "/#TOKEN")
+  // URLs are made absolute: relative ones would resolve against <base> (the asset host).
+  var PAGE_PATH = location.pathname;
   ["replaceState", "pushState"].forEach(function (m) {
     var orig = history[m];
     history[m] = function (st, title, url) {
-      if (typeof url === "string" && url.charAt(0) === "/" && url.indexOf("/late2016") !== 0) url = "/late2016" + url.slice(1).replace(/^(?=[^#?])/, "/");
+      if (typeof url === "string" && !/^[a-z]+:/i.test(url)) {
+        var rest = url.charAt(0) === "/" ? url.slice(1) : url;   // "/#TOKEN" -> "#TOKEN", "/" -> ""
+        if (rest && rest.charAt(0) !== "#" && rest.charAt(0) !== "?") rest = "#" + rest.replace(/^#/, "");
+        url = location.origin + PAGE_PATH + rest;
+      }
       return orig.call(this, st, title, url);
     };
   });
