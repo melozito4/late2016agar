@@ -157,11 +157,16 @@ function rot(e) {
 - Config: a UI lê `config_url/<id>/GameConfiguration.json` e `<lang>_text.json` (v15 hoje, mesmo
   layout). O shim dá-lhe cópias adaptadas por `blob:` (XHR interceptado):
   - falta `Default Settings - Localization` (`defaultLanguage`);
-  - skins: `tab` (de `Visual - Tabs Associations` pelo `skinType`), `type`/`originId` (de
-    `referenceSheet`/`referenceValue`: Soft Purchases = SOFT, XP to Level = REWARD);
-    as que não se compram ficam num tab escondido (só aparecem em Owned);
+  - skins: `tab` (de `Visual - Tabs Associations` pelo `skinType`, agrupado em PREMIUM, VETERAN,
+    FREE e EVENTS, porque os ~100 tabs sazonais de hoje não cabem na barra de 2016), `type`/`originId`
+    (de `referenceSheet`/`referenceValue`: Soft Purchases = SOFT, XP to Level = REWARD);
+    as que não se compram (sem preço em moedas, ou animadas) ficam num tab escondido (só em Owned);
+    as `promotional` com preço passam a `default` (só apareciam com uma promoção ativa);
   - boosts: `type` SOFT quando há preço em moedas; `Shop - Coins` vazio (dinheiro real desligado);
   - `PromotionSystemConfiguration.plist`: lista vazia (as promoções de hoje são ofertas a dinheiro);
   - textos: `en_text.json` passou a lista `{k, v}`; `en_client_text.json` mantém o mapa de 2016.
+- Skins no core: com a config carregada, a UI regista todas as skins no core com a imagem "alta"
+  (`Banana_hi.png`), que já não existe. O shim troca pela normal na pasta do manifest
+  (`core.registerSkin` intercetado); sem imagem hoje, fica o registo do shim.
 - Imagens: em 2016 vinham do próprio agar.io. Agora vêm do jsDelivr/extensão e dos servidores da
   Miniclip (todos com CORS) e levam `crossOrigin="anonymous"`, senão o OpenFL não lê os píxeis.
