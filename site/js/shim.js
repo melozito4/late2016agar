@@ -933,7 +933,9 @@
       "#freeCoins[disabled]{opacity:.75}" +
       ".agario-profile-picture,.agario-profile-name{cursor:pointer}" +
       ".late-overlay{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center}" +
-      ".late-dialog{position:relative;width:560px;max-width:calc(100vw - 32px);max-height:80vh;overflow:auto;padding:16px 20px;margin:0}" +
+      ".late-dialog{position:relative!important;width:560px!important;max-width:calc(100vw - 32px)!important;max-height:80vh!important;" +
+      "overflow:auto!important;padding:16px 20px!important;margin:0!important;font-size:14px!important;left:auto!important;top:auto!important}" +
+      ".late-dialog .late-title{font-size:22px!important}.late-dialog td{font-size:14px!important}" +
       ".late-close{position:absolute;right:12px;top:8px}.late-title{margin:0 0 6px;text-align:center}.late-hint{color:#777;text-align:center}" +
       ".late-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:10px}" +
       ".late-item{border:2px solid #ddd;border-radius:6px;background:#fff;padding:6px;cursor:pointer;display:flex;flex-direction:column;align-items:center}" +
