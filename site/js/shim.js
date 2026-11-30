@@ -606,8 +606,19 @@
     return true;
   }
 
+  // Disconnect reason 3: the same account logged in on another socket (e.g. a second tab).
+  // Both tabs would keep reconnecting and kicking each other, so this one stays a guest
+  // until the user logs in here again.
+  function onLoggedInElsewhere() {
+    acct.kicked = true;
+    var $ = window.jQuery; if (!$) return;
+    $("#helloContainer").attr("data-logged-in", "0").attr("data-has-account-data", "0");
+    $(".agario-profile-name").text("Logged in on another tab");
+    $(".agario-profile-picture").attr("src", "mc/img/profilepic_guest.png");
+  }
+
   function sendLogin() {
-    if (!acct.token || !acct.provider) return;
+    if (!acct.token || !acct.provider || acct.kicked) return;
     if (sendAccount(Account.loginRequest(acct.provider, acct.token))) log("login sent (" + acct.provider + ")");
   }
 
@@ -623,7 +634,9 @@
         sendAccount(Account.pong(ping[1] ? ping[1][0] : 0));
       } else if (type === 20) {
         var d = req[20] ? pbDecode(req[20][0]) : {};
-        console.warn("[late2016] account server disconnect, reason", d[1] && d[1][0]);
+        var reason = d[1] ? d[1][0] : 0;
+        console.warn("[late2016] account server disconnect, reason", reason);
+        if (reason === 3) onLoggedInElsewhere();
       } else log("account message type", type);
     }).catch(function (e) { console.warn("[late2016] account message", e); });
   }
@@ -649,7 +662,7 @@
 
   function setToken(provider, token, picture) {
     if (!token) return;
-    acct.provider = provider; acct.token = token;
+    acct.provider = provider; acct.token = token; acct.kicked = false;
     if (picture) acct.picture = picture;
     try { localStorage.setItem(AUTH_KEY, provider); } catch (e) {}
     sendLogin();
@@ -858,7 +871,7 @@
     t.onCell = onCell;
     t.onApp = onAccountMessage;
     t.onReady = function (res) {
-      if (acct.token) { res.toServer.push(t.sendApp(Account.loginRequest(acct.provider, acct.token))); log("login sent (" + acct.provider + ")"); }
+      if (acct.token && !acct.kicked) { res.toServer.push(t.sendApp(Account.loginRequest(acct.provider, acct.token))); log("login sent (" + acct.provider + ")"); }
     };
     state.socket = this;
     var full = "wss://" + ep + (state.partyToken ? "?party_id=" + encodeURIComponent(state.partyToken) : "");
