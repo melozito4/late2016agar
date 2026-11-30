@@ -711,8 +711,10 @@
   });
 
   // Google (gapi.auth2, like today's agar.io)
-  var auth2 = null;
+  var auth2 = null, gapiStarted = false;
   own("gapiAsyncInit", function () {
+    if (gapiStarted) return; // the fallback loader may call it a second time
+    gapiStarted = true;
     window.gapi.load("auth2", function () {
       auth2 = window.gapi.auth2.init({
         client_id: (window.EnvConfig && EnvConfig.gplus_client_id) || "686981379285-oroivr8u2ag1dtm3ntcs6vi05i3cpv0j.apps.googleusercontent.com",
@@ -735,9 +737,9 @@
     if (!auth2) { alert("Google didn't load yet. Wait a moment and try again."); return; }
     auth2.signIn().then(onGoogle, function (err) { if (err && err.error !== "popup_closed_by_user") console.warn("[late2016] Google sign-in", err); });
   }, true);
-  // main_out.js loads gapi itself; load it if it hasn't after a few seconds
+  // main_out.js loads gapi itself; load it only if it didn't even start to
   setTimeout(function () {
-    if (window.gapi && window.gapi.load) return;
+    if ((window.gapi && window.gapi.load) || document.querySelector('script[src*="apis.google.com/js/"]')) return;
     var s = document.createElement("script");
     s.src = "https://apis.google.com/js/platform.js?onload=gapiAsyncInit"; s.async = true;
     document.head.appendChild(s);
