@@ -44,15 +44,12 @@ const body = `
 
   var path = location.pathname.replace(/\\/+$/, "");
   if (path !== "/late2016") {
-    if (path === "") {
-      document.addEventListener("DOMContentLoaded", function () {
-        var a = document.createElement("a");
-        a.href = "/late2016";
-        a.textContent = "Play Late 2016";
-        a.style.cssText = "position:fixed;left:8px;bottom:8px;z-index:2147483647;padding:6px 10px;" +
-          "background:#5bc0de;color:#fff;font:bold 13px Ubuntu,Arial,sans-serif;border-radius:4px;text-decoration:none;";
-        document.body.appendChild(a);
-      });
+    // agar.io (and party links agar.io/#CODE) open straight in the 2016 client;
+    // agar.io/?modern keeps today's site.
+    if (path === "" && !/[?&]modern(=|&|$)/.test(location.search)) {
+      // today's site puts the game mode in the hash (#ffa, #teams…): only party codes are kept
+      var hash = /^#(ffa|teams|experimental|battleroyale|party)$/i.test(location.hash) ? "" : location.hash;
+      location.replace("/late2016" + location.search + hash);
     }
     return;
   }

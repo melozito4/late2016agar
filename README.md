@@ -5,6 +5,8 @@ userscript or a Chrome extension (Manifest V3).
 
 ## What works
 
+- Opening agar.io goes straight to the 2016 client (party links `agar.io/#CODE` too).
+  `agar.io/?modern` (also in the footer: "Modern agar.io") keeps today's site.
 - Playing FFA, Teams, Experimental and spectating, on every region.
 - Player counts per region in the region list (`/info` from today's master).
 - Party: create (code + `agar.io/#CODE` link), join with a code or link, leave back to FFA.
@@ -13,12 +15,15 @@ userscript or a Chrome extension (Manifest V3).
   account's equipped skin, XP and stats. Stays logged in across reloads.
 - Skins: every skin from today's shop, custom skins and the free name skins (e.g. `poland`).
 - Your own name on your cell (today's server doesn't send it; the client used to draw it).
+- The 2016 left menu, logged in: coins, Free Coins (hourly, with timer), the skin button with your
+  skin, Shop/skins (equip any skin you own), XP/mass boosts (start the ones you own, timers),
+  and your stats when you click your profile.
+- Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 
 ## Known limits
 
 - Animated skins (spine) are drawn as a plain cell: the 2016 core can't animate them.
-- The 2016 shop, coins, boosts and free-coins panels are hidden: they depended on Miniclip's
-  2016 backend. Equip skins on the normal agar.io; they show here.
+- No buying: the shop lists what you own (skins, boosts). Purchases with coins or money aren't there.
 - One login per account: if the same account logs in on another tab, this one becomes a guest
   ("Logged in on another tab") instead of both tabs kicking each other forever.
 - Captcha: if the server ever rejects the session, the client can't show it.
