@@ -1264,6 +1264,28 @@
 
   // From the 2nd death on, the 2016 stats screen asks for a full-screen ad (requestAds)
   // and waits for it to end; with no ad code that left the menu stuck. Report it done.
+  // In 2016 the UI's images were on agar.io itself. Now they come from the asset host (jsDelivr or the
+  // extension) and Miniclip's config servers, and OpenFL reads their pixels (getImageData): without
+  // crossOrigin the canvas is tainted and the skins screen stops building. Those hosts all send CORS.
+  (function () {
+    var d = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+    if (!d || !d.set) return;
+    var assetOrigin = "";
+    try { assetOrigin = new URL(document.baseURI).origin; } catch (e) {}
+    var corsHost = /^https:\/\/(cdn\.jsdelivr\.net|[a-z0-9.-]+\.miniclippt\.com)\//;
+    Object.defineProperty(HTMLImageElement.prototype, "src", {
+      configurable: true, enumerable: d.enumerable, get: d.get,
+      set: function (v) {
+        if (this.crossOrigin == null && typeof v === "string" && !/^(data|blob):/.test(v)) {
+          var abs = v;
+          try { abs = new URL(v, document.baseURI).href; } catch (e) {}
+          if (corsHost.test(abs) || (assetOrigin && assetOrigin !== location.origin && abs.indexOf(assetOrigin + "/") === 0)) this.crossOrigin = "anonymous";
+        }
+        return d.set.call(this, v);
+      }
+    });
+  })();
+
   // TapResearch's survey SDK isn't loaded (master.js's TRModule calls it when a user logs in)
   if (!window.TapResearch) window.TapResearch = { init: function () {}, showSurvey: function () {}, hasSurvey: function () { return false; } };
 
