@@ -761,7 +761,23 @@
 
   // "Create party" always makes a new one (otherwise a reconnect in party mode reuses the current token)
   document.addEventListener("click", function (e) {
-    if (e.target && e.target.closest && e.target.closest("#create-party-btn")) state.partyToken = null;
+    var t = e.target && e.target.closest;
+    if (!t) return;
+    if (e.target.closest("#create-party-btn")) state.partyToken = null;
+    if (e.target.closest("#cancel-party-btn")) {
+      state.partyToken = null;
+      // Opened through a party link, the 2016 page never picked a region, and its
+      // reconnect() does nothing without one: we'd stay on the party server.
+      setTimeout(function () {
+        try {
+          if (window.MC && !MC.getRegion()) {
+            var r = null;
+            try { r = localStorage.getItem("location"); } catch (e2) {}
+            MC.setRegion(r || state.region || "EU-London");
+          }
+        } catch (e3) { console.warn("[late2016] leaving party", e3); }
+      }, 0);
+    }
   }, true);
 
   // ---- the 2016 shop/coins/boosts need Miniclip's 2016 backend: hide them instead of a
