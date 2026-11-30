@@ -195,6 +195,16 @@ test("own cells get our nick once (today's server never sends it)", () => {
   assert.strictEqual(toHex(t._cells(later)), toHex(later));
 });
 
+test("teams pie: 7-byte entries become the 2016 f32 list", () => {
+  const t = new L.Translator("x/y");
+  // live capture: 3 teams, shares 0, 1, 0
+  const live = Uint8Array.from([50, 3, 0, 0, 0, 0, 0, 0, 0, 50, 3, 0, 0, 0, 128, 63, 27, 0, 0, 0, 0, 0, 0, 0, 0, 108]);
+  const out = t._teams(live);
+  assert.strictEqual(toHex(out), "32" + "03000000" + "00000000" + "0000803f" + "00000000");
+  // already in the 2016 layout: unchanged
+  assert.strictEqual(toHex(t._teams(out)), toHex(out));
+});
+
 // Mirrors jc() in the 2016 core (agario.core.pretty.js.js:4560).
 function assertParses2016(u8) {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);

@@ -235,9 +235,10 @@
         if (u8.length >= 5) this.ownIds.push(new DataView(u8.buffer, u8.byteOffset).getUint32(1, true));
         res.toCore.push(new Uint8Array(u8));
         return;
-      case 17: case 50:
+      case 17:
         res.toCore.push(new Uint8Array(u8));
         return;
+      case 50: res.toCore.push(this._teams(u8)); return;
       case 64: { // border (or, while playing, a view rect we don't need)
         if (u8.length < 33) return;
         var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -323,6 +324,21 @@
     }
     w.bytes(u8.subarray(r.p)); // u16 removal count + ids
     return w.out();
+  };
+
+  // Teams pie. Today: u32 count, then per team f32 share + 3 more bytes.
+  // 2016 core: u32 count, then f32 share per team.
+  Translator.prototype._teams = function (u8) {
+    if (u8.length < 5) return new Uint8Array(u8);
+    var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    var n = dv.getUint32(1, true);
+    if (n > 64) return new Uint8Array(u8);
+    var stride = u8.length === 5 + n * 7 ? 7 : u8.length === 5 + n * 4 ? 4 : 0;
+    if (!stride || stride === 4) return new Uint8Array(u8);
+    var out = new Uint8Array(5 + n * 4), ov = new DataView(out.buffer);
+    out[0] = 50; ov.setUint32(1, n, true);
+    for (var i = 0; i < n; i++) ov.setFloat32(5 + i * 4, dv.getFloat32(5 + i * 7, true), true);
+    return out;
   };
 
   // 53 -> 49: u32 count, then (u32 id, name\0) per entry.
@@ -896,6 +912,31 @@
     core.connect.__late = true;
     clearInterval(coreTimer);
   }, 100);
+
+  // ---- the core calls window.MC.* from inside packet handling; an exception there
+  // (the 2016 UI reads its shop/promo config, which no longer exists) would abort
+  // the packet. Guard every MC method, and finish the death flow by hand.
+  var mcTimer = setInterval(function () {
+    var mc = window.MC;
+    if (!mc || typeof mc.onPlayerDeath !== "function" || mc.__lateGuarded) return;
+    mc.__lateGuarded = true;
+    clearInterval(mcTimer);
+    for (var k in mc) {
+      if (typeof mc[k] !== "function" || k === "constructor") continue;
+      (function (name, fn) {
+        mc[name] = function () {
+          try { return fn.apply(mc, arguments); }
+          catch (e) {
+            console.warn("[late2016] MC." + name + " failed:", e && e.message);
+            if (name === "onPlayerDeath") { // the stats screen never opened
+              try { if (window.storageInfo == null && window.createDefaultStorage) window.createDefaultStorage(); } catch (e2) {}
+              try { mc.showStatsDialog(); } catch (e3) { console.warn("[late2016] showStatsDialog", e3 && e3.message); }
+            }
+          }
+        };
+      })(k, mc[k]);
+    }
+  }, 50);
 
   // Fallback for ?late_gates=1 (see README).
   if (/[?&]late_gates=1/.test(location.search)) {
