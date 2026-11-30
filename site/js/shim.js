@@ -730,14 +730,19 @@
     document.head.appendChild(s);
   }, 4000);
 
+  // runs before main_out.js's own logout, which then does MC.doLogout() + MC.reconnect():
+  // the server keeps a login for the socket's lifetime, so the new socket is a guest session
   own("logout", function () {
-    var wasIn = !!acct.token;
     try { if (acct.provider === "facebook" && window.FB) window.FB.logout(function () {}); } catch (e) {}
     try { if (acct.provider === "google" && auth2) auth2.signOut(); } catch (e2) {}
     clearLogin();
-    // the server keeps the login for the socket's lifetime: a new socket is a guest session
-    if (wasIn) try { if (window.MC && window.MC.reconnect) window.MC.reconnect(); } catch (e3) {}
   }, true);
+
+  // From the 2nd death on, the 2016 stats screen asks for a full-screen ad (requestAds)
+  // and waits for it to end; with no ad code that left the menu stuck. Report it done.
+  window.requestAds = function () {
+    setTimeout(function () { try { window.MC.notifyFullscreenAdFinished(); } catch (e) {} }, 0);
+  };
 
   // "Create party" always makes a new one (otherwise a reconnect in party mode reuses the current token)
   document.addEventListener("click", function (e) {
@@ -749,7 +754,9 @@
   (function () {
     var css = document.createElement("style");
     // (the 2016 ad slots stay empty too)
-    css.textContent = ".agario-panel-freecoins,.agario-shop-panel,.agario-wallet-container,#advertisement,#adsBottom{display:none!important}";
+    css.textContent = ".agario-panel-freecoins,.agario-shop-panel,.agario-wallet-container,#advertisement,#adsBottom{display:none!important}" +
+      // today's XP numbers (e.g. 328366/500000) don't fit the 2016 bar at its font size
+      ".agario-exp-bar .progress-bar-text{font-size:11px;letter-spacing:-.2px;white-space:nowrap}";
     (document.head || document.documentElement).appendChild(css);
   })();
 
