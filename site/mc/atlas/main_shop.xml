@@ -1,32 +1,47 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- Created with TexturePacker http://www.codeandweb.com/texturepacker-->
+<!-- $TexturePacker:SmartUpdate:c7341bcfb043a3ac8f5762b1a1ce5916:8e74894ea4695316e49b0f4d6fa6ee16:5add28dfee4cda28600f2c8d13916e4d$ -->
 <TextureAtlas imagePath="main_shop.png">
-  <SubTexture name="Twitter_Share_BTN" x="0" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="FB_Arrow" x="96" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="massboost_2x_shop" x="192" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="currency_icon" x="288" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="back_button" x="384" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="xpboost_3x_shop" x="480" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="profilepic_guest" x="0" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="incentive_android+iphone" x="96" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="arrow" x="192" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="Close_disabled" x="288" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="massboost_3x_shop" x="384" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="Close" x="480" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="xpboost_2x_shop" x="0" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="Facebook_Share_BTN" x="96" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="giant_coin" x="192" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="incentive_iphone_button" x="288" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="not_for_guests" x="384" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="fast_play" x="480" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="incentive_android" x="0" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="incentive_android_button" x="96" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="Close_old" x="192" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="Facebook_Symbol" x="288" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="Close_disabled_old" x="384" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="hint" x="480" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="Exp_Star" x="0" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="sticker" x="96" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="multiplier_stamp" x="192" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="play" x="288" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
-  <SubTexture name="Login_Play" x="384" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+    <SubTexture name="Avatar" x="1572" y="410" width="50" height="50"/>
+    <SubTexture name="Close" x="1119" y="431" width="18" height="17" frameX="-1" frameY="-3" frameWidth="20" frameHeight="20"/>
+    <SubTexture name="Close_disabled" x="1762" y="240" width="15" height="14" frameX="-3" frameY="-3" frameWidth="20" frameHeight="20"/>
+    <SubTexture name="Election_Icon_Democratic" x="1686" y="155" width="81" height="83"/>
+    <SubTexture name="Election_Icon_Republican" x="1416" y="410" width="82" height="72"/>
+    <SubTexture name="Exp_Star" x="1635" y="282" width="124" height="117" frameX="-1" frameY="-4" frameWidth="125" frameHeight="125"/>
+    <SubTexture name="Google_Play" x="1306" y="407" width="108" height="47"/>
+    <SubTexture name="alert_icon" x="1371" y="148" width="140" height="129"/>
+    <SubTexture name="appstore" x="799" y="408" width="124" height="47"/>
+    <SubTexture name="arrow" x="1753" y="2" width="24" height="119"/>
+    <SubTexture name="back_button" x="1686" y="240" width="39" height="39"/>
+    <SubTexture name="check" x="1144" y="243" width="21" height="21"/>
+    <SubTexture name="checkbox" x="1119" y="408" width="21" height="21"/>
+    <SubTexture name="coins_button" x="401" y="2" width="396" height="239"/>
+    <SubTexture name="currency_icon" x="799" y="457" width="19" height="19"/>
+    <SubTexture name="fast_play" x="820" y="457" width="18" height="13"/>
+    <SubTexture name="fb_icon" x="1624" y="410" width="9" height="18"/>
+    <SubTexture name="freecoins_video" x="1727" y="240" width="33" height="37"/>
+    <SubTexture name="giant_coin" x="1144" y="275" width="160" height="155"/>
+    <SubTexture name="gift_big_icons" x="799" y="243" width="343" height="163"/>
+    <SubTexture name="gift_mini_icon" x="1762" y="256" width="13" height="16"/>
+    <SubTexture name="gifting_button" x="2" y="2" width="397" height="239"/>
+    <SubTexture name="gifts_icon" x="1528" y="2" width="223" height="151"/>
+    <SubTexture name="gplus_icon" x="1500" y="467" width="21" height="13"/>
+    <SubTexture name="gplus_icon2" x="1500" y="467" width="21" height="13"/>
+    <SubTexture name="hint" x="1753" y="123" width="24" height="24"/>
+    <SubTexture name="locket" x="958" y="436" width="17" height="23"/>
+    <SubTexture name="mass_button" x="401" y="243" width="396" height="239"/>
+    <SubTexture name="massboost_2x_shop" x="1306" y="279" width="163" height="126"/>
+    <SubTexture name="massboost_3x_shop" x="1471" y="282" width="162" height="126"/>
+    <SubTexture name="multiplier_stamp" x="1500" y="410" width="70" height="55"/>
+    <SubTexture name="not_for_guests" x="1197" y="2" width="329" height="144"/>
+    <SubTexture name="play" x="1635" y="401" width="11" height="13"/>
+    <SubTexture name="progress_striped" x="925" y="408" width="140" height="26"/>
+    <SubTexture name="search_mini_icon" x="977" y="436" width="16" height="16"/>
+    <SubTexture name="skins_button" x="2" y="243" width="397" height="239"/>
+    <SubTexture name="sticker" x="1067" y="408" width="50" height="49"/>
+    <SubTexture name="survey_icon" x="925" y="436" width="31" height="36"/>
+    <SubTexture name="twitter_icon" x="1167" y="243" width="21" height="17"/>
+    <SubTexture name="xp_button" x="799" y="2" width="396" height="239"/>
+    <SubTexture name="xpboost_2x_shop" x="1197" y="148" width="172" height="125"/>
+    <SubTexture name="xpboost_3x_shop" x="1513" y="155" width="171" height="125"/>
 </TextureAtlas>

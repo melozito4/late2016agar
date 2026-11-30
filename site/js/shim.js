@@ -278,8 +278,9 @@
     var r = new Reader(u8, 1);
     var eat = r.u16();
     var needsRewrite = false, cellsStart = r.p + eat * 8, hook = this.onCell;
-    var own = this.ownIds, named = this.namedOwn;
+    var named = this.namedOwn;
     var nick = this.nick && utf8enc ? utf8enc.encode(this.nick) : null;
+    var own = this.ownIds;
     // scan first: most packets need no rewrite
     r.p = cellsStart;
     while (r.left() >= 4) {
@@ -294,6 +295,7 @@
       if (nick && !name && !named[id] && own.indexOf(id) >= 0) needsRewrite = true;
       if (hook && (skin || name)) hook(skin, name);
     }
+    if (own.length) this._pruneOwn(u8, eat, r.p);
     if (!needsRewrite) return new Uint8Array(u8);
 
     var w = new Writer();
@@ -326,6 +328,19 @@
     return w.out();
   };
 
+  // Own cells that were eaten (merges included) or removed aren't ours any more.
+  // The 2016 leaderboard draws an entry in red when its id is one of our live cells.
+  // removalPos: right after the cell list's 0 terminator (u16 count, u32 ids).
+  Translator.prototype._pruneOwn = function (u8, eat, removalPos) {
+    var dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), gone = {}, any = false, i;
+    for (i = 0; i < eat; i++) { gone[dv.getUint32(3 + i * 8 + 4, true)] = 1; any = true; }
+    if (removalPos + 2 <= u8.length) {
+      var n = dv.getUint16(removalPos, true);
+      for (i = 0; i < n && removalPos + 2 + i * 4 + 4 <= u8.length; i++) { gone[dv.getUint32(removalPos + 2 + i * 4, true)] = 1; any = true; }
+    }
+    if (any) this.ownIds = this.ownIds.filter(function (id) { return !gone[id]; });
+  };
+
   // Teams pie. Today: u32 count, then per team f32 share + 3 more bytes.
   // 2016 core: u32 count, then f32 share per team.
   Translator.prototype._teams = function (u8) {
@@ -348,7 +363,7 @@
       var fl = r.u8(), name = null, id = 0;
       if (fl & 0x02) name = r.strBytes();
       if (fl & 0x04) { if (r.left() < 4) break; id = r.u32(); }
-      if (fl & 0x08) { name = utf8enc ? utf8enc.encode(this.nick) : []; id = this.ownIds[0] || 1; }
+      if (fl & 0x08) { name = utf8enc ? utf8enc.encode(this.nick) : []; id = this.ownIds[this.ownIds.length - 1] || 1; }
       else if (fl & 0x04) {
         if (name) this.lbNames[id] = name; else name = this.lbNames[id];
       }
@@ -368,6 +383,14 @@
   // encode: fields = [[num, "v"|"s"|"b"|"m", value], ...]  ("m" value = nested fields)
   function pbVarint(out, v) {
     v = Number(v);
+    if (v < 0) { // negative int32: 10-byte two's complement
+      var lo = v >>> 0, k;
+      for (k = 0; k < 4; k++) { out.push((lo & 127) | 128); lo >>>= 7; }
+      out.push((lo & 15) | 0x70 | 128);
+      for (k = 0; k < 4; k++) out.push(255);
+      out.push(1);
+      return;
+    }
     while (v > 127) { out.push((v % 128) | 128); v = Math.floor(v / 128); }
     out.push(v);
   }
@@ -566,12 +589,113 @@
   var CONFIG_BASE = "https://configs-web.agario.miniclippt.com/live/v15/";
   var CUSTOM_SKINS = "https://configs.agario.miniclippt.com/live/custom_skins/";
 
-  function loadSkinConfig() {
-    fetch(CFG.master + "/getLatestID").then(function (r) { return r.text(); }).then(function (cid) {
+  // today's config id; also handed to the 2016 shop UI (it loads today's GameConfiguration.json)
+  var latestIdP = null;
+  function latestConfigId() {
+    if (!latestIdP) latestIdP = fetch(CFG.master + "/getLatestID").then(function (r) { return r.text(); }).then(function (cid) {
       cid = String(cid).trim();
       if (!/^\d+$/.test(cid)) throw new Error("getLatestID: " + cid.slice(0, 40));
+      return cid;
+    });
+    return latestIdP;
+  }
+  // The 2016 Miniclip UI reads its config from config_url/<id>/... (today's layout is the same, v15).
+  if (window.EnvConfig) {
+    window.EnvConfig.load_local_configuration = "false";
+    window.EnvConfig.config_url = CONFIG_BASE.replace(/\/$/, "");
+  }
+
+  // The 2016 UI loads GameConfiguration.json and <lang>_text.json itself (XHR). Today's files need
+  // small changes for it, so it gets adapted copies (blob: URLs) in their place:
+  // - config: "Default Settings - Localization" (defaultLanguage) no longer exists;
+  // - texts: en_text.json is now a list of {k, v}; en_client_text.json still has the 2016 map
+  //   format and the 2016 keys, minus three that are filled in here.
+  var files2016 = {};
+  var TEXTS_2016_MISSING = {
+    menu_skin_activation_subtitle: "Skin activated",
+    menu_skin_activation_info: "You can change your skin at any time in the Skins menu.",
+    menu_main_gifts: "Gifts"
+  };
+  function blobUrl(obj) { return URL.createObjectURL(new Blob([JSON.stringify(obj)], { type: "application/json" })); }
+  function adaptConfigFor2016(json) {
+    var gc = json.gameConfig || {};
+    if (!gc["Default Settings - Localization"]) gc["Default Settings - Localization"] = [{ key: "defaultLanguage", value: "en" }];
+    // 2016 skins carry their shop tab ("PREMIUM", "VETERAN"…); today it comes from skinType through
+    // "Visual - Tabs Associations". The 2016 UI matches tabs by substring, except VETERAN (exact).
+    // Prices: 2016 items have type (SOFT = coins, INAPP = money, REWARD = level-up) and originId (the
+    // purchase id); today's skins point at the sheet and row instead (referenceSheet/referenceValue).
+    // Skins that can't be bought in the shop (promotional, offer bundles, animated) go to a tab that
+    // isn't shown, so they only appear under Owned.
+    var assoc = {}, soft = {}, spine = {};
+    (gc["Visual - Tabs Associations"] || []).forEach(function (a) { (assoc[a.skinType] = assoc[a.skinType] || []).push(a.tabDescription); });
+    (gc["Wallet - Soft Purchases"] || []).forEach(function (p) { soft[p.id] = p; });
+    (gc["Gameplay - Equippable Skins"] || []).forEach(function (e) { if (!e.image || e.image === "uses_spine") spine[e.productId] = 1; });
+    (gc["Shop - Skins"] || []).forEach(function (s) {
+      var sheet = s.referenceSheet;
+      if (s.type == null) s.type = sheet === "Wallet - Soft Purchases" ? "SOFT" : sheet === "Gameplay - XP to Level" ? "REWARD" : "WALLET";
+      if (s.originId == null) s.originId = s.referenceValue;
+      if (s.tab != null) return;
+      var buyable = s.visibility === "default" && !spine[s.productIdToQuantify] &&
+        (s.type === "SOFT" ? !!soft[s.originId] : s.type === "REWARD");
+      var t = assoc[s.skinType];
+      s.tab = !buyable ? "HIDDEN" : !t ? String(s.skinType || "") : t.indexOf("VETERAN") >= 0 ? "VETERAN" : t.join("|");
+    });
+    (gc["Shop - Boost Items"] || []).forEach(function (b) { if (b.type == null) b.type = soft[b.purchaseId] ? "SOFT" : "INAPP"; });
+    // Coins for real money went through the 2016 Xsolla flow, which can't be checked against today's
+    // payment backend: the coins screen stays empty rather than risk a charge that delivers nothing.
+    gc["Shop - Coins"] = [];
+    files2016.config = blobUrl(json);
+  }
+  var textsP = null;
+  function clientTexts(cid) {
+    if (!textsP) textsP = fetch(CONFIG_BASE + cid + "/en_client_text.json").then(function (r) { return r.json(); }).then(function (j) {
+      var t = j && j.texts;
+      if (t && typeof t === "object" && !Array.isArray(t)) {
+        for (var k in TEXTS_2016_MISSING) if (t[k] == null) t[k] = TEXTS_2016_MISSING[k];
+        // the 2016 UI only fills in %@
+        if (typeof t.menu_hourly_not_ready === "string") t.menu_hourly_not_ready = t.menu_hourly_not_ready.replace("%i", "more");
+        files2016.texts = blobUrl(j);
+      }
+      return j;
+    });
+    return textsP;
+  }
+  var configP = null;
+  function configJson() {
+    if (!configP) configP = latestConfigId().then(function (cid) {
+      return fetch(CONFIG_BASE + cid + "/GameConfiguration.json").then(function (r) { return r.json(); }).then(function (j) {
+        try { adaptConfigFor2016(j); } catch (e) { console.warn("[late2016] 2016 config adapt", e); }
+        return j;
+      });
+    });
+    return configP;
+  }
+  // what the 2016 UI's getLatestID waits for: the id, once the adapted files are ready
+  function configFor2016() {
+    return latestConfigId().then(function (cid) {
+      return Promise.all([configJson(), clientTexts(cid)]).catch(function (e) { console.warn("[late2016] 2016 files", e); })
+        .then(function () { return cid; });
+    });
+  }
+  // Today's promotions (popups with real-money "Buy Now" offers) would go through the 2016 payment
+  // flow too: the 2016 promotion system gets an empty list.
+  var NO_PROMOS = URL.createObjectURL(new Blob(['<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><array/></plist>'], { type: "text/xml" }));
+  (function () {
+    var open = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      if (typeof url === "string" && url.indexOf(CONFIG_BASE) === 0) {
+        if (files2016.config && /\/GameConfiguration\.json$/.test(url)) arguments[1] = files2016.config;
+        else if (files2016.texts && /\/en_text\.json$/.test(url)) arguments[1] = files2016.texts;
+        else if (/\/PromotionSystemConfiguration\.plist$/.test(url)) arguments[1] = NO_PROMOS;
+      }
+      return open.apply(this, arguments);
+    };
+  })();
+
+  function loadSkinConfig() {
+    latestConfigId().then(function (cid) {
       return Promise.all([
-        fetch(CONFIG_BASE + cid + "/GameConfiguration.json").then(function (r) { return r.json(); }),
+        configJson(),
         fetch(CONFIG_BASE + cid + "/checksums/_manifestBase.json").then(function (r) { return r.json(); }).catch(function () { return { assets: [] }; }),
         cid
       ]);
@@ -668,6 +792,7 @@
       if (!req || !req[1]) return;
       var type = req[1][0];
       var u = acct.user;
+      try { ui2016.fromServer(type, req); } catch (e) { console.warn("[late2016] 2016 UI bridge", type, e); }
       if (type === 11) {
         u = Account.parseLoginResponse(req);
         if (u) {
@@ -712,6 +837,130 @@
       } else log("account message type", type);
     }).catch(function (e) { console.warn("[late2016] account message", e); });
   }
+
+  function ui2016Active() {
+    try { return !!(acct.user && !acct.kicked && window.MC && window.MC.isUserLoggedIn && window.MC.isUserLoggedIn()); } catch (e) { return false; }
+  }
+
+  // ------------------------------------------------------ 2016 shop bridge
+  // The 2016 Miniclip UI (mc/agario.js: shop, skins, boosts, free coins) speaks the 2016
+  // account protocol: it gets envelopes through MC.onMobileData() and sends them through
+  // core.proxyMobileData(). Most of today's schema is the same; what changed is translated:
+  // - User_wallet_item: 2016 {1 productId, 2 quantity}, today {1 type, 2 productId, 3 amount}
+  // - Product_update:   2016 {1 origin, 2 productId, 3 finalAmount, 4 deltaAmount, 5 type},
+  //                     today {1 origin, 2 User_wallet_item, ...}
+  // - User_info field 8 (2016 questsCompleted, today a message), Login_response realm (Google 3 vs 4)
+  // - wallet updates arrive as type 75 today, 77 in 2016
+  // Login and pings stay with the shim (today's Login_request is different and already handled).
+  var ui2016 = api.ui2016 = (function () {
+    var lastLogin = null, deliverTimer = null;
+
+    function deliverRaw(type, payload) {
+      if (!window.MC || typeof window.MC.onMobileData !== "function") return false;
+      var env = pbEncode([[1, "v", 1], [2, "m", [[1, "v", type], [type, "b", payload]]]]);
+      log("-> 2016 UI", type, env.length + "b");
+      window.MC.onMobileData(env);
+      return true;
+    }
+    function deliver(type, payloadFields) { return deliverRaw(type, pbEncode(payloadFields)); }
+
+    function walletItem(b) { // today's User_wallet_item -> 2016
+      var w = Account.walletItem(b);
+      return [[1, "s", w.productId], [2, "v", w.amount]];
+    }
+    // today's Product_update -> 2016 User_data_update{1 type 20, 20 Product_update} (2016 lists of
+    // "productUpdates" hold User_data_update: 20 = product, 10 = XP/level)
+    function productUpdate(b) {
+      var p = pbDecode(b), item = p[2] && p[2][0] instanceof Uint8Array ? Account.walletItem(p[2][0]) : { productId: "", amount: 0 };
+      var u = acct.user, before = u && u.wallet && u.wallet[item.productId] || 0;
+      if (DEBUG) log("product update", JSON.stringify(Object.keys(p)), item.productId, item.amount);
+      return [[1, "v", 20], [20, "m", [[1, "v", p[1] ? p[1][0] : 0], [2, "s", item.productId], [3, "v", item.amount],
+        [4, "v", item.amount - before], [5, "v", 0]]]];
+    }
+    function list(arr, fn, num) { return (arr || []).map(function (b) { return [num, "m", fn(b)]; }); }
+    function passList(arr, num) { return (arr || []).map(function (b) { return [num, "b", b]; }); }
+
+    function loginResponse(lr, cid) {
+      var ui = lr[7] ? pbDecode(lr[7][0]) : {};
+      var v = function (o, n, d) { return o[n] ? o[n][0] : d; };
+      var userInfo = [[1, "s", pbStr(v(ui, 1))], [2, "s", pbStr(v(ui, 2))], [3, "v", v(ui, 3, 0)], [4, "v", v(ui, 4, 1)],
+        [5, "v", 0], [6, "v", 1], [7, "v", 0], [8, "v", 0]];
+      return [[1, "v", acct.provider === "google" ? 3 : 2], [3, "v", 0], [5, "v", Number(cid) || 0],
+        [6, "m", [[1, "s", ""], [2, "v", 0], [3, "v", 0]]],
+        [7, "m", userInfo],
+        [8, "b", lr[8] ? lr[8][0] : new Uint8Array(0)]]
+        .concat(list(lr[9], walletItem, 9), passList(lr[10], 10), passList(lr[11], 11), passList(lr[12], 12))
+        .concat([[13, "m", []], [14, "s", ""], [15, "m", []]]);
+    }
+
+    // the UI needs its own config loaded before it can take the user: retry until it says logged in
+    function deliverLogin() {
+      clearTimeout(deliverTimer);
+      if (!lastLogin) return;
+      var tries = 0;
+      (function attempt() {
+        latestConfigId().then(function (cid) {
+          if (!lastLogin) return;
+          var ok = false;
+          try { ok = deliver(11, loginResponse(lastLogin, cid)) && window.MC.isUserLoggedIn && window.MC.isUserLoggedIn(); } catch (e) { log("2016 login", e); }
+          if (ok) { log("2016 UI logged in"); return; }
+          if (++tries < 30) deliverTimer = setTimeout(attempt, 1000);
+        });
+      })();
+    }
+
+    function fromServer(type, req) {
+      var b = req[type] && req[type][0];
+      switch (type) {
+        case 11:
+          lastLogin = b ? pbDecode(b) : null;
+          deliverLogin();
+          return;
+        case 75: // Wallet_updates{2 repeated Product_update}
+          if (b) deliver(77, [[1, "s", "web"]].concat(list(pbDecode(b)[2], productUpdate, 2)));
+          return;
+        case 71: { // Soft_purchase_response{1 result, 2 purchaseId, 3 repeated Product_update}
+          if (!b) return;
+          var sp = pbDecode(b);
+          if (DEBUG) log("soft purchase response", JSON.stringify(Object.keys(sp)), sp[1] && sp[1][0]);
+          deliver(71, [[1, "v", sp[1] ? sp[1][0] : 0], [2, "b", sp[2] ? sp[2][0] : new Uint8Array(0)]].concat(list(sp[3], productUpdate, 3)));
+          return;
+        }
+        case 111: case 113: { // activate timed event / boost: {1 item, 2 repeated Product_update}
+          if (!b) return;
+          var r = pbDecode(b);
+          deliver(type, (r[1] ? [[1, "b", r[1][0]]] : []).concat(list(r[2], productUpdate, 2)));
+          return;
+        }
+        case 62: { // game over: today's stats are field 5, 2016 wants them in 4
+          if (!b) return;
+          var go = pbDecode(b);
+          deliver(62, [[1, "v", 0], [2, "v", 0], [4, "b", go[5] ? go[5][0] : new Uint8Array(0)], [5, "m", []]]);
+          return;
+        }
+        case 81: case 116: case 20: // same schema: pass the payload as it came
+          if (b) deliverRaw(type, b);
+          return;
+      }
+    }
+
+    // 2016 UI -> server
+    function hookCore(core) {
+      if (!core || !core.proxyMobileData || core.proxyMobileData.__late) return;
+      core.proxyMobileData = function (bytes) {
+        var u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), type = 0;
+        try { var env = pbDecode(u8), q = env[2] ? pbDecode(env[2][0]) : null; type = q && q[1] ? q[1][0] : 0; } catch (e) {}
+        if (type === 10 || type === 30 || type === 31) return; // login and pings: done by the shim
+        log("2016 UI ->", type);
+        if (!sendAccount(u8)) log("2016 UI message dropped (not connected)", type);
+      };
+      core.proxyMobileData.__late = true;
+    }
+
+    function logout() { lastLogin = null; clearTimeout(deliverTimer); }
+
+    return { fromServer: fromServer, hookCore: hookCore, logout: logout, loginResponse: loginResponse, deliver: deliver };
+  })();
 
   function xpNeeded(level) {
     var t = acct.xpTable;
@@ -796,7 +1045,7 @@
       var j = $(); if (!j) return;
       var u = user();
       document.documentElement.classList.toggle("late-account", !!u);
-      if (!u) return;
+      if (!u || ui2016Active()) return; // the 2016 UI draws its own menu once it has the user
       j(".agario-wallet-label").text(u.wallet.coin || 0);
       // free coins
       var fc = left(u.timed.hourlyBonus || 0, u.timedAt);
@@ -916,7 +1165,7 @@
       [".agario-profile-name", openStats], [".agario-wallet-plus", function () {}]
     ];
     document.addEventListener("click", function (e) {
-      if (!e.target || !e.target.closest) return;
+      if (!e.target || !e.target.closest || ui2016Active()) return;
       for (var i = 0; i < routes.length; i++) {
         if (e.target.closest(routes[i][0])) {
           e.stopImmediatePropagation(); e.preventDefault();
@@ -961,7 +1210,7 @@
     var cidP = null;
     function loadNames(cid) {
       if (cidP) return; cidP = cid;
-      fetch(CONFIG_BASE + cid + "/en_client_text.json").then(function (r) { return r.json(); }).then(function (j) {
+      clientTexts(cid).then(function (j) {
         var t = j && (j.texts || j.strings || j);
         if (t && typeof t === "object") for (var k in t) if (typeof t[k] === "string") names[k] = t[k];
       }).catch(function () {});
@@ -1041,11 +1290,37 @@
   own("logout", function () {
     try { if (acct.provider === "facebook" && window.FB) window.FB.logout(function () {}); } catch (e) {}
     try { if (acct.provider === "google" && auth2) auth2.signOut(); } catch (e2) {}
+    ui2016.logout();
     clearLogin();
   }, true);
 
   // From the 2nd death on, the 2016 stats screen asks for a full-screen ad (requestAds)
   // and waits for it to end; with no ad code that left the menu stuck. Report it done.
+  // In 2016 the UI's images were on agar.io itself. Now they come from the asset host (jsDelivr or the
+  // extension) and Miniclip's config servers, and OpenFL reads their pixels (getImageData): without
+  // crossOrigin the canvas is tainted and the skins screen stops building. Those hosts all send CORS.
+  (function () {
+    var d = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+    if (!d || !d.set) return;
+    var assetOrigin = "";
+    try { assetOrigin = new URL(document.baseURI).origin; } catch (e) {}
+    var corsHost = /^https:\/\/(cdn\.jsdelivr\.net|[a-z0-9.-]+\.miniclippt\.com)\//;
+    Object.defineProperty(HTMLImageElement.prototype, "src", {
+      configurable: true, enumerable: d.enumerable, get: d.get,
+      set: function (v) {
+        if (this.crossOrigin == null && typeof v === "string" && !/^(data|blob):/.test(v)) {
+          var abs = v;
+          try { abs = new URL(v, document.baseURI).href; } catch (e) {}
+          if (corsHost.test(abs) || (assetOrigin && assetOrigin !== location.origin && abs.indexOf(assetOrigin + "/") === 0)) this.crossOrigin = "anonymous";
+        }
+        return d.set.call(this, v);
+      }
+    });
+  })();
+
+  // TapResearch's survey SDK isn't loaded (master.js's TRModule calls it when a user logs in)
+  if (!window.TapResearch) window.TapResearch = { init: function () {}, showSurvey: function () {}, hasSurvey: function () { return false; } };
+
   window.requestAds = function () {
     setTimeout(function () { try { window.MC.notifyFullscreenAdFinished(); } catch (e) {} }, 0);
   };
@@ -1172,7 +1447,8 @@
         return reply(opts, fetch(CFG.master + "/info").then(function (r) { return r.json(); }));
       }
       if (/gc\.agar\.io/.test(url)) return reply(opts, Promise.resolve(countryFromLocale() + " "));
-      if (/getLatestID|\/elections\//.test(url)) return reply(opts, Promise.reject(new Error("not available: " + url)));
+      if (/\/getLatestID$/.test(url)) return reply(opts, configFor2016());
+      if (/\/elections\//.test(url)) return reply(opts, Promise.reject(new Error("not available: " + url)));
       return orig.apply(this, arguments);
     };
     $.ajax.__late = true;
@@ -1257,9 +1533,11 @@
     var origConnect = core.connect.bind(core);
     core.connect = function (url) {
       try { core.disableIntegrityChecks(true); } catch (e) {}
+      ui2016.hookCore(core);
       return origConnect(url);
     };
     core.connect.__late = true;
+    ui2016.hookCore(core);
     clearInterval(coreTimer);
   }, 100);
 
