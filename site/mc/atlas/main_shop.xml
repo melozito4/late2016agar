@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TextureAtlas imagePath="main_shop.png">
+  <SubTexture name="Twitter_Share_BTN" x="0" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="FB_Arrow" x="96" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="massboost_2x_shop" x="192" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="currency_icon" x="288" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="back_button" x="384" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="xpboost_3x_shop" x="480" y="0" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="profilepic_guest" x="0" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="incentive_android+iphone" x="96" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="arrow" x="192" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="Close_disabled" x="288" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="massboost_3x_shop" x="384" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="Close" x="480" y="96" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="xpboost_2x_shop" x="0" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="Facebook_Share_BTN" x="96" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="giant_coin" x="192" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="incentive_iphone_button" x="288" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="not_for_guests" x="384" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="fast_play" x="480" y="192" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="incentive_android" x="0" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="incentive_android_button" x="96" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="Close_old" x="192" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="Facebook_Symbol" x="288" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="Close_disabled_old" x="384" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="hint" x="480" y="288" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="Exp_Star" x="0" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="sticker" x="96" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="multiplier_stamp" x="192" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="play" x="288" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+  <SubTexture name="Login_Play" x="384" y="384" width="96" height="96" frameX="0" frameY="0" frameWidth="0" frameHeight="0" rotated="false"/>
+</TextureAtlas>

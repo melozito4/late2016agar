@@ -1,0 +1,91 @@
+# Protocolo agar.io atual vs. core de 2016
+
+Capturado em 2026-11-30 no cliente oficial (agar.io, `agario.core.wasm`), modo espectador,
+sem spawn. Comparado com o `console.log` do Late2016agar (core asm.js, protocolo 9).
+
+## 1. Encontrar servidor
+
+- `POST https://webbouncer-live-v8-0.agario.miniclippt.com/v4/findServer`
+- Headers: `Content-Type: application/octet-stream`, `x-client-version: 31129`,
+  `x-support-proto-version: 15.0.3`
+- Corpo (protobuf à mão, comprimentos de 1 byte):
+  `0A <len> 0A <len(region)> <region> 12 <len(mode)> <mode>`
+  - ex. FFA: `0a110a0945552d4c6f6e646f6e12043a666661` = region `EU-London`, mode `:ffa`
+  - outros modos: `:battleroyale`, `:teams`, `:experimental`
+- Resposta JSON: `{"endpoints":{"http":H,"https":H},"status":"ok"}`
+  - H = `web-arenas-live-v25-0.agario.miniclippt.com/eu-west-2/35-176-112-75`
+- Outros endpoints vistos no arranque: `/getLatestID`, `/info`, `/getCountry`, `/v4/createToken`.
+
+## 2. WebSocket
+
+- URL: `wss://` + `endpoints.https` (sem subprotocolo), `binaryType = "arraybuffer"`.
+
+## 3. Handshake (texto simples)
+
+| Direção | Bytes | Notas |
+|---|---|---|
+| C→S | `FE 17 00 00 00` | protocolo 23 |
+| C→S | `FF 99 79 00 00 00 00 00 00` | **9 bytes**: u32 31129 + u32 0 (o agarbot manda 5 bytes / 31125) |
+| S→C | `F1 <u32 K> <string versão>\0` | ex. K=`0x4d6cc1ca`, versão `25.5.4-8-g47678c85` |
+
+## 4. Encriptação (confirmada contra tráfego real)
+
+- XOR byte a byte: `byte[i] ^= (key >>> ((i % 4) * 8)) & 0xFF`.
+- **Entrada** (S→C, depois do F1): `key = K ^ 31129`. Roda com `rot()` ao receber opcode 18 (não observado, vem do agarbot).
+- **Saída** (C→S, depois do F1): `key = murmur2(endpoints.https + versãoString, 255)`, ou seja,
+  host **e caminho**, sem `wss://`. Depois de **cada** envio: `key = rot(key)`.
+
+```js
+const M = 0x5bd1e995;
+function murmur2(s, seed) { /* MurmurHash2 32-bit sobre char codes & 0xFF */ }
+function rot(e) {
+  e = Math.imul(e, M);
+  e = Math.imul(e >>> 24 ^ e, M) ^ 114296087;   // 0x06D00517
+  e = Math.imul(e >>> 13 ^ e, M);
+  return (e >>> 15 ^ e) >>> 0;
+}
+```
+
+## 5. Servidor → cliente (desencriptado)
+
+| Op | Formato | Core 2016 |
+|---|---|---|
+| 0xFF 255 | `FF <u32 tamanho> <bloco LZ4>`; o 1.º byte descomprimido é o opcode interno (16, 64) | tem handler 255, formato a verificar; **descomprimir no shim** |
+| 16 | `u16 eatCount, eatCount×(u32,u32)`; células: `u32 id (0=fim), i32 x, i32 y, u16 size, u8 flags`, `[u8 ext se flags&0x80]`, `[rgb se &0x02]`, `[skin\0 se &0x04]`, `[nome UTF-8\0 se &0x08]`, `[+4 bytes se ext&0x04]`; depois `u16 removeCount × u32` | 2016 não conhece `ext`/0x80; **reescrever** |
+| 64 | `40` + 4×f64 (minX,minY,maxX,maxY) + 8 bytes extra | cortar para 33 bytes |
+| 53 | `35`, entradas: `u8 flags` + `[nome\0 se &0x02]` + `[u32 id se &0x04]` (0x08 = eu, 0x10 = amigo); muitas entradas só com id | converter para **49**: `u32 count, (u32 id, nome\0)` |
+| 226 | `E2 <u16>` ping | responder `E3 <mesmo u16>` no shim |
+| 242 | `F2 <u32>` | descartar |
+| 69 | minimapa/ghost cells | descartar |
+| 161 | `A1` (1 byte) | descartar |
+| 178 | `B2 <u32>` (só battle royale) | descartar |
+| 17, 18, 20, 32, 240, 85/87 | **não observados** (sem spawn) | a confirmar no primeiro teste a jogar |
+
+## 6. Cliente → servidor (antes de encriptar)
+
+| Op | Atual | Core 2016 (visto no log) |
+|---|---|---|
+| 254 | `FE 17000000` | `FE 09000000`: reescrever |
+| 255 | `FF 99790000 00000000` | `FF 00000000`: reescrever |
+| 16 rato | `10 <i32 x> <i32 y> <u32 K>` (13 bytes) | `10 <x> <y> 00000000`: pôr K no fim |
+| 0 spawn | `00 <nick UTF-8>\0` | `00 <nick>\0`: converter para UTF-8 |
+| 227 pong | `E3 <u16>` (3 bytes) | 2016 manda `E3 0000`: o shim trata do ping |
+| 1, 17, 18/19, 21 | espectar, split, Q, eject (do agarbot, não observados) | igual |
+| 88 captcha | `58 <token>\0` em resposta a 87 (reCAPTCHA v3, do agarbot) | não existe; o shim trata |
+
+## 7. Confirmado com spawn como convidado (Teams)
+
+- O spawn é `00 <nick>\0`, igual ao de 2016. O servidor responde `32 <u32 id>`.
+- Teams: o `50` (u32 count + f32 por equipa) é passado ao core tal como chega.
+- A jogar, o `64` também chega com retângulos pequenos (a vista, não a borda). O shim só passa o primeiro
+  quadrado grande (~14142 de lado) e os que têm o mesmo tamanho.
+- Não houve `17` (câmara), `240` nem captcha. O cliente atual já não pede reCAPTCHA por defeito:
+  só o pede se a sessão for rejeitada, e nesse caso manda o token como `?recaptcha_token=` no URL do WebSocket.
+- O pacote 16 de 2016 (`jc()` em `agario.core.pretty.js.js:4560`) tem o mesmo formato que o atual
+  e já salta o byte `ext`. A única diferença: não salta os 4 bytes de `ext & 0x04`.
+
+## 8. Por confirmar
+
+- Se 18 roda mesmo a chave de entrada.
+- O formato exato do `49` no core de 2016 (assumido: `u32 count, (u32 id, nome\0)`).
+- Se os flags do core `a[82]` e `c[676]` abrem sozinhos no domínio agar.io (há fallback com `?late_gates=1`).

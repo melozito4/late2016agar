@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Agar.io Late 2016",
+  "version": "0.2.0",
+  "description": "Play on today's agar.io servers with the late-2016 web client. Open https://agar.io/late2016",
+  "icons": { "32": "site/favicon-32x32.png" },
+  "content_scripts": [
+    {
+      "matches": ["https://agar.io/*"],
+      "js": ["loader.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["site/*"],
+      "matches": ["https://agar.io/*"]
+    }
+  ]
+}
