@@ -2624,6 +2624,7 @@
       return out.length ? out : null;
     }
     function drawRings(ctx) {
+      fps.rings = rings.length; // borders in the last frame (tests / late_debug)
       if (!rings.length || !ctx.__ring) { rings = []; return; }
       var h = ctx.__ring;
       ctx.save();
