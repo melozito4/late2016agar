@@ -1674,16 +1674,17 @@
     }
   } catch (e) {}
 
-  // ---- frame rate: the core's main loop runs on requestAnimationFrame, i.e. in step with the screen
-  // (144 Hz screen: 144 fps). A cap (240, 500) or uncapped runs it on a MessageChannel loop instead
-  // (no 4 ms setTimeout floor; each frame is its own task, so input, network and the compositor
-  // still get in between). The screen shows at most its refresh rate; more frames only mean the one
-  // shown is newer. Chosen in the settings (under the quality menu) or with ?late_fps=N / 0 (vsync).
-  // Only the core's loop: the 2016 UI keeps requestAnimationFrame.
+  // ---- frame rate: the core's main loop was on requestAnimationFrame (in step with the screen).
+  // Uncapped (the default) or a cap (240, 500) runs it on a MessageChannel loop instead (no 4 ms
+  // setTimeout floor; each frame is its own task, so input, network and the compositor still get in
+  // between: ~1500 fps measured with the screen still at its full 240). The screen shows at most its
+  // refresh rate; more frames only mean the one shown is newer. "Screen (vsync)" goes back to
+  // requestAnimationFrame. Chosen in the settings (under the quality menu) or with ?late_fps=N.
+  // A hidden tab always uses requestAnimationFrame. Only the core's loop: the 2016 UI keeps rAF.
   var FPS_KEY = "late2016_fps", UNCAPPED = 100000;
-  var fps = api.fps = { cap: 0, frames: 0, value: 0 };
+  var fps = api.fps = { cap: UNCAPPED, frames: 0, value: 0 }; // uncapped unless chosen otherwise
   (function () {
-    try { var saved = localStorage.getItem(FPS_KEY); if (saved) fps.cap = +saved || 0; } catch (e) {}
+    try { var saved = localStorage.getItem(FPS_KEY); if (saved != null) fps.cap = +saved || 0; } catch (e) {}
     var m = /[?&]late_fps=(\d+)/.exec(location.search);
     if (m) fps.cap = +m[1];
     var rAF = window.requestAnimationFrame.bind(window), coreLoop = null, next = 0, pending = null;

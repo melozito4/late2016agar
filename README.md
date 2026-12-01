@@ -24,9 +24,10 @@ userscript or a Chrome extension (Manifest V3).
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
   smoother edges and text). The default is Retina (the screen's own resolution).
-- The game runs in step with the screen (a 240 Hz monitor gets 240 fps), with a small FPS counter in
-  the top left corner. `?late_fps=N` runs it on a timer up to N fps instead, but out of step with
-  the screen it stutters and Chrome holds it back (that was 0.6.0's default and made it slow).
+- Uncapped frame rate by default (~1500 fps measured on a fast PC, with the 240 Hz screen still
+  getting all its frames), with a small FPS counter in the top left corner. The settings, under the
+  quality menu, also have 240, 500 and "screen (vsync)". The screen shows at most its refresh rate;
+  more frames only mean the frame it shows is newer.
 - The panel under the menu shows what 2016 showed with an adblocker ("a personal appeal from An
   Unnamed Cell", `blocker.png`): there are no ads.
 
@@ -96,4 +97,4 @@ If the extension is also installed, disable one of the two: both act on `agar.io
 
 - `?late_debug=1`: logs findServer, connect, login and per-connection packet stats to the console.
 - `?late_gates=1`: forces the two core flags the earlier offline port needed.
-- `?late_fps=N`: run the game on a timer up to N fps instead of in step with the screen (not recommended).
+- `?late_fps=N`: frame rate for this visit (0 = in step with the screen, 100000 = uncapped).
