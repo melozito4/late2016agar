@@ -363,3 +363,34 @@ test("leaderboard 54 (party) has 2 more bytes before the 53 list", () => {
   assert.strictEqual(Buffer.from(lb.subarray(9, 21)).toString(), "land cruiser"); // first entry, not an empty one
   assert.strictEqual(dv.getUint32(22, true), 77); // second entry is us, with a live own cell id
 });
+
+test("normalize: two connections with their own map offsets share one frame (border, cells, camera, mouse)", () => {
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  const border = (b) => { const a = new Uint8Array(33); a[0] = 64; const dv = new DataView(a.buffer); b.forEach((v, i) => dv.setFloat64(1 + i * 8, v, true)); return a; };
+  const cell = (x, y) => Uint8Array.from([16, 0, 0, ...u32(9), ...u32(x), ...u32(y), 100, 0, 0x02, 1, 2, 3, ...u32(0), 0, 0]);
+  // borders measured in one party: same map, moved by (-4872, +1440) between the two connections
+  const conns = [[[-8213, -7061, 5929, 7081], -1142, 10], [[-3341, -8501, 10801, 5641], 3730, -1430]].map(([b, cx, cy]) => {
+    const t = new L.Translator("x"); t.normalize = true; t.ready = true;
+    const r0 = { toCore: [], toServer: [] };
+    t._handle(cell(cx + 100, cy + 200), r0, false);
+    assert.strictEqual(r0.toCore.length, 0); // no border yet: dropped
+    const res = { toCore: [], toServer: [] };
+    t._handle(border(b), res, false);
+    t._handle(cell(cx + 100, cy + 200), res, false);
+    const cam = new Uint8Array(13); cam[0] = 17; new DataView(cam.buffer).setFloat32(1, cx + 5, true); new DataView(cam.buffer).setFloat32(5, cy - 5, true);
+    t._handle(cam, res, false);
+    const mouse = new Uint8Array(13); mouse[0] = 16; new DataView(mouse.buffer).setInt32(1, 100, true); new DataView(mouse.buffer).setInt32(5, 200, true);
+    t.ready = false; t.fromCore(mouse); // queued, not encrypted
+    return { t, res, cx, cy };
+  });
+  for (const { t, res, cx, cy } of conns) {
+    const bd = new DataView(res.toCore[0].buffer);
+    assert.deepStrictEqual([1, 9, 17, 25].map((o) => bd.getFloat64(o, true)), [-7071, -7071, 7071, 7071]);
+    const w = new L.World(); w.apply(res.toCore[1]);
+    assert.deepStrictEqual([w.cells[9].x, w.cells[9].y], [100, 200]);
+    const cd = new DataView(res.toCore[2].buffer);
+    assert.deepStrictEqual([cd.getFloat32(1, true), cd.getFloat32(5, true)], [5, -5]);
+    const md = new DataView(t.queue[0].buffer);
+    assert.deepStrictEqual([md.getInt32(1, true), md.getInt32(5, true)], [cx + 100, cy + 200]); // back in the server's frame
+  }
+});

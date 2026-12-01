@@ -119,8 +119,33 @@
     this.playerId = 0;       // our player id (ext & 0x04 bytes on our cells)
     this.nick = "";
     this.lbNames = {};       // leaderboard id -> name cache
-    this.border = null;      // [minX, minY, maxX, maxY]
+    this.border = null;      // [minX, minY, maxX, maxY], as the server sends it
+    // Today's server moves the whole map by a random amount per connection (the border is
+    // [-7071,-7071,7071,7071] plus an offset). With normalize on, everything goes to the core
+    // centred on the map's middle (and the mouse goes back by the same amount), so two
+    // connections to one server (multibox) share one frame. Cells before the border are dropped.
+    this.normalize = false;
+    this.off = null;         // { x, y }: map centre in this connection's coordinates
     this.stats = { in: {}, out: {}, dropIn: {}, dropOut: {} };
+  }
+
+  // shift the x/y of every cell in a 2016-format cell update (in place)
+  function shiftCells(u8, dx, dy) {
+    var r = new Reader(u8, 1), dv = r.v;
+    var eat = r.u16();
+    r.p += eat * 8;
+    while (r.left() >= 4) {
+      var id = r.u32(); if (!id) break;
+      dv.setInt32(r.p, dv.getInt32(r.p, true) + dx, true);
+      dv.setInt32(r.p + 4, dv.getInt32(r.p + 4, true) + dy, true);
+      r.p += 10;
+      var fl = r.u8();
+      if (fl & 0x80) r.p++;
+      if (fl & 0x02) r.p += 3;
+      if (fl & 0x04) r.strBytes();
+      if (fl & 0x08) r.strBytes();
+    }
+    return u8;
   }
 
   Translator.handshake = function () {
@@ -162,6 +187,11 @@
       case 16: { // mouse: 10 i32 x i32 y u32 key
         if (u8.length < 13) return res;
         u8 = new Uint8Array(u8.subarray(0, 13)); // key filled in by _encrypt
+        if (this.normalize && this.off) {
+          var mv = new DataView(u8.buffer);
+          mv.setInt32(1, mv.getInt32(1, true) + this.off.x, true);
+          mv.setInt32(5, mv.getInt32(5, true) + this.off.y, true);
+        }
         break;
       }
       case 1: case 17: case 18: case 19: case 21:
@@ -224,7 +254,13 @@
         if (inner.length) this._handle(inner, res, false);
         return;
       }
-      case 16: res.toCore.push(this._cells(u8)); return;
+      case 16: {
+        if (this.normalize && !this.off) { this._count(this.stats.dropIn, "16noborder"); return; }
+        var cu = this._cells(u8);
+        if (this.normalize) shiftCells(cu, -this.off.x, -this.off.y);
+        res.toCore.push(cu);
+        return;
+      }
       case 18:
         if (topLevel) this.inKey = rotateKey(this.inKey);
         this.ownIds = []; this.namedOwn = {};
@@ -235,9 +271,19 @@
         if (u8.length >= 5) this.ownIds.push(new DataView(u8.buffer, u8.byteOffset).getUint32(1, true));
         res.toCore.push(new Uint8Array(u8));
         return;
-      case 17:
-        res.toCore.push(new Uint8Array(u8));
+      case 17: { // camera (spectating): f32 x, f32 y, f32 zoom
+        var cam = new Uint8Array(u8);
+        if (this.normalize) {
+          if (!this.off) return;
+          if (cam.length >= 9) {
+            var cv = new DataView(cam.buffer);
+            cv.setFloat32(1, cv.getFloat32(1, true) - this.off.x, true);
+            cv.setFloat32(5, cv.getFloat32(5, true) - this.off.y, true);
+          }
+        }
+        res.toCore.push(cam);
         return;
+      }
       case 50: res.toCore.push(this._teams(u8)); return;
       case 64: { // border (or, while playing, a view rect we don't need)
         if (u8.length < 33) return;
@@ -248,7 +294,14 @@
           : (Math.abs(w - (this.border[2] - this.border[0])) < 1 && Math.abs(h - (this.border[3] - this.border[1])) < 1);
         if (!isBorder) { this._count(this.stats.dropIn, "64view"); return; }
         this.border = b;
-        res.toCore.push(new Uint8Array(u8.subarray(0, 33)));
+        var bo = new Uint8Array(u8.subarray(0, 33));
+        if (this.normalize) {
+          this.off = { x: Math.round((b[0] + b[2]) / 2), y: Math.round((b[1] + b[3]) / 2) };
+          var bv = new DataView(bo.buffer);
+          bv.setFloat64(1, b[0] - this.off.x, true); bv.setFloat64(9, b[1] - this.off.y, true);
+          bv.setFloat64(17, b[2] - this.off.x, true); bv.setFloat64(25, b[3] - this.off.y, true);
+        }
+        res.toCore.push(bo);
         return;
       }
       case 53: case 54: res.toCore.push(this._leaderboard(u8)); return;
@@ -672,7 +725,7 @@
   var api = {
     CFG: CFG, murmur2: murmur2, rotateKey: rotateKey, xorInPlace: xorInPlace, lz4Block: lz4Block,
     Translator: Translator, findServerBody: findServerBody, bouncerBody: bouncerBody, splitRegionMode: splitRegionMode,
-    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore
+    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells
   };
   root.Late2016 = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -1734,6 +1787,7 @@
     var self = this, ep = state.endpoint;
     var t = new Translator(ep), world = new World();
     var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false };
+    t.normalize = true; // both connections in one frame (see Translator.normalize)
     t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
     t.onCell = onCell;
     t.onApp = onApp;
@@ -1759,9 +1813,9 @@
         if (op === 16 || op === 32 || op === 18 || op === 20) {
           var alive = t.ownIds.length > 0;
           if (box.wasAlive && !alive) {
-            // the played cell died while the other lives: play the other one; the dead one respawns
+            // the played cell died while the other lives: play the other one (the dead one
+            // only comes back with Tab)
             if (self.active === idx) multibox.onDeath(self, idx);
-            else multibox.respawnLater(self, idx);
           }
           box.wasAlive = alive;
         }
@@ -1827,10 +1881,10 @@
     if (this.readyState !== 1) return;
     var u8 = data instanceof ArrayBuffer ? new Uint8Array(data)
       : new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
+    if (u8[0] === 0) multibox.onSpawn(this, u8); // Play: cell 1 (cell 2 spawns with Tab)
     var box = this.boxes[this.active];
     if (u8[0] === 16 && box && u8.length >= 13) box.lastMouse = new Uint8Array(u8.subarray(0, 13));
     this._sendTo(box, u8);
-    if (u8[0] === 0) multibox.onSpawn(this, u8); // Play: the other cell spawns too
   };
   LateSocket.prototype.close = function (c, r) {
     this.readyState = 2;
@@ -1851,8 +1905,9 @@
   // Settings: "Multibox" on/off, the second cell's account (guest, Facebook or Google: it must
   // differ from the first cell's, the server only keeps one connection per account), and a key
   // to switch cells (Tab). The cell not being played is kept still (its own centre as target).
-  // When the played cell dies and the other lives, the view switches to it and the dead one
-  // respawns; the menu comes up only when both are dead. Play spawns both.
+  // Play spawns cell 1; Tab spawns cell 2 (or a dead cell) and gives it the controls. When the
+  // played cell dies and the other lives, play goes on with the other; the menu comes up only
+  // when both are dead.
   var MB_KEY = "late2016_multibox";
   var multibox = api.multibox = (function () {
     var cfg = { on: false, account: "guest" };
@@ -1933,8 +1988,6 @@
       s._startMerge();
       box.ws.onopen = function () {
         Translator.handshake().forEach(function (p) { box.ws.send(p); });
-        // already playing (multibox turned on mid-game): the second cell joins in
-        if (spawnPacket && alive(s.boxes[0])) s._sendTo(box, spawnPacket);
       };
       box.ws.onclose = function () {
         if (s.boxes[1] !== box) return;
@@ -1947,34 +2000,29 @@
       updateIndicator();
     }
 
+    // Play (menu): remember the nick for Tab; with both cells dead, Play is always cell 1
     function onSpawn(s, u8) {
       spawnPacket = new Uint8Array(u8);
-      var other = s.boxes[1 - s.active];
-      if (cfg.on && other && !alive(other)) s._sendTo(other, spawnPacket);
+      if (s.active !== 0 && s.boxes[0] && !alive(s.boxes[0]) && !alive(s.boxes[1])) s.switchTo(0);
     }
 
-    // respawn a dead cell while the other plays on
-    function respawnLater(s, idx) {
-      var dead = s.boxes[idx];
-      if (!cfg.on || !dead) return;
-      setTimeout(function () {
-        if (state.socket === s && s.boxes[idx] === dead && !alive(dead) && alive(s.boxes[1 - idx]) && spawnPacket) s._sendTo(dead, spawnPacket);
-      }, 1500);
-    }
-
+    // the played cell died, the other lives: play on with the other one
     function onDeath(s, idx) {
       var other = s.boxes[1 - idx];
       if (!cfg.on || !alive(other)) return false;
       s.switchTo(1 - idx);
-      respawnLater(s, idx);
       return true;
     }
 
+    // Tab: control the other cell; a dead one spawns now (cell 2 only ever spawns here)
     function swap() {
       var s = sock(); if (!s || !cfg.on) return;
       var other = s.boxes[1 - s.active];
       if (!other) return;
-      if (!alive(other) && spawnPacket) s._sendTo(other, spawnPacket);
+      if (!alive(other)) {
+        if (!spawnPacket || !alive(s.boxes[s.active])) return; // nothing to play with yet
+        s._sendTo(other, spawnPacket);
+      }
       s.switchTo(other.idx);
     }
 
@@ -2034,7 +2082,7 @@
       updateIndicator();
     }
 
-    return { cfg: cfg, attach: attach, onSpawn: onSpawn, onDeath: onDeath, respawnLater: respawnLater, onSwitch: onSwitch, swap: swap, set: set,
+    return { cfg: cfg, attach: attach, onSpawn: onSpawn, onDeath: onDeath, onSwitch: onSwitch, swap: swap, set: set,
       user2: function () { return user2; } };
   })();
 
