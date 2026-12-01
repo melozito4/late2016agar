@@ -2752,9 +2752,10 @@
       testUser2: function (u) { user2 = u; renderPanel2(); } };
   })();
 
-  // ---- full map (setting "Full map", parties only): 15 more connections, no account, spectate in
-  // free roam, each parked over its own part of the map (3 columns x 5 rows: a spectator is sent
-  // about 5100 x 3000 of the 14142 x 14142 map, so 15 cover it all). Each one hands the core the
+  // ---- full map (setting "Full map", parties only): 18 more connections, no account, spectate in
+  // free roam, each parked over its own part of the map (3 columns x 6 rows of 4714 x 2357: a
+  // spectator is sent about 5000 x 2900 of the 14142 x 14142 map; with 5 rows the parts were 2828
+  // tall and a camera a little off left a strip uncovered). Each one hands the core the
   // cells in its part that our own connections aren't sent (outside their view rectangles), under
   // ids of their own: the whole map on one screen, like the two multibox views together. Zoom out
   // to see it (Unlimited zoom).
@@ -2762,7 +2763,7 @@
   var fullmap = api.fullmap = (function () {
     var cfg = { on: false };
     try { cfg.on = localStorage.getItem(FM_KEY) === "1"; } catch (e) {}
-    var COLS = 3, ROWS = 5, SID0 = 0xF0000000;
+    var COLS = 3, ROWS = 6, SID0 = 0xF0000000;
     var specs = [], sock = null, nextSid = SID0, sweepTimer = null;
 
     function inParty() { return state.mode === ":party" && !!state.partyToken; }
@@ -2887,6 +2888,7 @@
         for (var j = 0; j < out.toCore.length; j++) {
           var b = out.toCore[j];
           if (b[0] === 18) { removeAll(sp); sp.sids = {}; }
+          if (b[0] === 17 && b.length >= 13) { var cv = new DataView(b.buffer, b.byteOffset); sp.cam = [cv.getFloat32(1, true), cv.getFloat32(5, true)]; }
           w.apply(b);
           if (b[0] === 16) {
             var up = cellUpdates(b);
@@ -2945,7 +2947,7 @@
       // tests / late_debug: what each spectator is sent and where it should be
       debug: function () {
         var R = mapRect(sock);
-        return specs.map(function (sp) { return sp && { k: sp.k, view: sp.t.view, viewAt: sp.t.viewAt, tile: R && tileRect(R, sp.k), cells: Object.keys(sp.w.cells).length, shown: Object.keys(sp.shown).length }; });
+        return specs.map(function (sp) { return sp && { k: sp.k, cam: sp.cam, view: sp.t.view, viewAt: sp.t.viewAt, tile: R && tileRect(R, sp.k), cells: Object.keys(sp.w.cells).length, shown: Object.keys(sp.shown).length }; });
       } };
   })();
 
