@@ -158,11 +158,13 @@
     return u8;
   }
 
-  // A connection's frame -> the common one: X = a*x + b*y + tx, Y = c*x + d*y + ty, with [a b; c d]
-  // one of the 8 flips / quarter turns (today's public servers mirror the map per connection: seen
-  // X and Y flipped, or only Y) and (tx, ty) the shift.
-  function xfPt(xf, x, y) { return [xf.a * x + xf.b * y + xf.tx, xf.c * x + xf.d * y + xf.ty]; }
-  function xfInv(xf, X, Y) { var x = X - xf.tx, y = Y - xf.ty; return [xf.a * x + xf.c * y, xf.b * x + xf.d * y]; }
+  // A connection's frame -> the common one: X = sx*(a*x + b*y) + tx, Y = sy*(c*x + d*y) + ty, with
+  // [a b; c d] one of the 8 flips / quarter turns, (sx, sy) a scale per axis and (tx, ty) the shift.
+  // Today's public servers mirror the map per connection (seen: X and Y flipped, or one of them)
+  // and stretch it a little (up to ~0.5% per axis: the border isn't 14142 wide there); parties only
+  // shift it.
+  function xfPt(xf, x, y) { var sx = xf.sx || 1, sy = xf.sy || 1; return [sx * (xf.a * x + xf.b * y) + xf.tx, sy * (xf.c * x + xf.d * y) + xf.ty]; }
+  function xfInv(xf, X, Y) { var x = (X - xf.tx) / (xf.sx || 1), y = (Y - xf.ty) / (xf.sy || 1); return [xf.a * x + xf.c * y, xf.b * x + xf.d * y]; }
   function xfRect(xf, r) {
     var p = xfPt(xf, r[0], r[1]), q = xfPt(xf, r[2], r[3]);
     return [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
@@ -205,16 +207,18 @@
   // orientations, the shifts that bring food of the same size together are counted (25-unit
   // bins): the right orientation puts hundreds in one bin, the others a handful. Taken when the
   // best has at least min matches and three times the next orientation's; the shift is then the
-  // mean of those pairs. Returns an xf or null.
+  // mean of those pairs. scale (optional): (a, b, c, d) -> [sx, sy], from the borders' sizes.
+  // Returns an xf or null.
   var XF_MATS = [[1, 0, 0, 1], [-1, 0, 0, 1], [1, 0, 0, -1], [-1, 0, 0, -1], [0, 1, 1, 0], [0, -1, 1, 0], [0, 1, -1, 0], [0, -1, -1, 0]];
-  function fitFrames(known, raw, min) {
+  function fitFrames(known, raw, min, scale) {
     var bySize = {}, i, k;
     for (i = 0; i < known.length; i++) (bySize[known[i].size] || (bySize[known[i].size] = [])).push(known[i]);
     var best = null, second = 0;
     for (var mi = 0; mi < XF_MATS.length; mi++) {
       var m = XF_MATS[mi], hist = new Map(), top = 0, topX = 0, topY = 0;
+      var sc = scale ? scale(m[0], m[1], m[2], m[3]) : [1, 1];
       for (i = 0; i < raw.length; i++) {
-        var p = raw[i], px = m[0] * p.x + m[1] * p.y, py = m[2] * p.x + m[3] * p.y;
+        var p = raw[i], px = sc[0] * (m[0] * p.x + m[1] * p.y), py = sc[1] * (m[2] * p.x + m[3] * p.y);
         for (var ds = -1; ds <= 1; ds++) {
           var list = bySize[p.size + ds]; if (!list) continue;
           for (k = 0; k < list.length; k++) {
@@ -229,10 +233,10 @@
     }
     if (!best || best.n < (min || 20) || best.n < second * 3) return null;
     // the shift: mean of the pairs in the winning bin
-    var bm = XF_MATS[best.mi], bx = best.bx, by = best.by;
+    var bm = XF_MATS[best.mi], bx = best.bx, by = best.by, bs = scale ? scale(bm[0], bm[1], bm[2], bm[3]) : [1, 1];
     var sx = 0, sy = 0, cnt = 0;
     for (i = 0; i < raw.length; i++) {
-      var q = raw[i], qx = bm[0] * q.x + bm[1] * q.y, qy = bm[2] * q.x + bm[3] * q.y;
+      var q = raw[i], qx = bs[0] * (bm[0] * q.x + bm[1] * q.y), qy = bs[1] * (bm[2] * q.x + bm[3] * q.y);
       for (var d2 = -1; d2 <= 1; d2++) {
         var l2 = bySize[q.size + d2]; if (!l2) continue;
         for (k = 0; k < l2.length; k++) {
@@ -242,7 +246,7 @@
       }
     }
     if (!cnt) return null;
-    return { a: bm[0], b: bm[1], c: bm[2], d: bm[3], tx: Math.round(sx / cnt), ty: Math.round(sy / cnt), n: best.n, next: second };
+    return { a: bm[0], b: bm[1], c: bm[2], d: bm[3], sx: bs[0], sy: bs[1], tx: Math.round(sx / cnt), ty: Math.round(sy / cnt), n: best.n, next: second };
   }
 
   Translator.prototype.setXf = function (xf) {
@@ -3120,17 +3124,21 @@
     var s = state.socket;
     if (!s || s.readyState !== 1 || !s.boxes[0]) return;
     var pend = [];
-    if (s.boxes[1] && s.boxes[1].cal) pend.push({ w: s.boxes[1].cal, done: s.boxes[1].calibrated, name: "cell 2" });
-    fullmap.pending().forEach(function (sp) { pend.push({ w: sp.cal, done: sp.calibrated, name: "spectator " + (sp.k + 1) }); });
+    if (s.boxes[1] && s.boxes[1].cal) pend.push({ w: s.boxes[1].cal, t: s.boxes[1].t, done: s.boxes[1].calibrated, name: "cell 2" });
+    fullmap.pending().forEach(function (sp) { pend.push({ w: sp.cal, t: sp.t, done: sp.calibrated, name: "spectator " + (sp.k + 1) }); });
     if (!pend.length) return;
     var worlds = [s.boxes[0].world];
     if (s.boxes[1] && !s.boxes[1].cal) worlds.push(s.boxes[1].world);
     var known = foodOf(worlds.concat(fullmap.framedWorlds()), 700);
     var p = pend[calibTurn++ % pend.length], raw = foodOf([p.w], 350);
     if (known.length < 20 || raw.length < 20) return;
-    var xf = fitFrames(known, raw, 20);
+    // the map's size here over its size there, per axis of ours (a quarter turn swaps them)
+    var B0 = s.boxes[0].t.border, Bk = p.t.border;
+    if (!B0 || !Bk) return;
+    var W0 = B0[2] - B0[0], H0 = B0[3] - B0[1], Wk = Bk[2] - Bk[0], Hk = Bk[3] - Bk[1];
+    var xf = fitFrames(known, raw, 20, function (a) { return a ? [W0 / Wk, H0 / Hk] : [W0 / Hk, H0 / Wk]; });
     if (!xf) return;
-    log("frame found for " + p.name + ": [" + [xf.a, xf.b, xf.c, xf.d].join(",") + "] + (" + xf.tx + ", " + xf.ty + "), " + xf.n + " food matched (next best " + xf.next + ")");
+    log("frame found for " + p.name + ": [" + [xf.a, xf.b, xf.c, xf.d].join(",") + "] x (" + xf.sx.toFixed(4) + ", " + xf.sy.toFixed(4) + ") + (" + xf.tx + ", " + xf.ty + "), " + xf.n + " food matched (next best " + xf.next + ")");
     p.done(xf);
   }, 300);
 

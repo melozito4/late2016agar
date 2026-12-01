@@ -647,3 +647,16 @@ test("fitFrames: finds a mirrored connection's frame from the food both see", ()
   // nothing in common: no frame
   assert.strictEqual(L.fitFrames(world.slice(0, 100), raw.slice(200), 20), null);
 });
+
+test("fitFrames: with the per-axis scale of public servers (from the borders)", () => {
+  let s = 11; const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const world = []; for (let i = 0; i < 500; i++) world.push({ x: Math.round(rnd() * 12000 - 6000), y: Math.round(rnd() * 12000 - 6000), size: 10 + Math.floor(rnd() * 4) });
+  const xf = { a: 1, b: 0, c: 0, d: -1, sx: 0.996, sy: 1.0015, tx: 674, ty: 709 };
+  const raw = world.map((p) => { const q = L.xfInv(xf, p.x, p.y); return { x: Math.round(q[0]), y: Math.round(q[1]), size: p.size }; });
+  const got = L.fitFrames(world, raw, 20, (a) => (a ? [0.996, 1.0015] : [1.0015, 0.996]));
+  assert.ok(got);
+  assert.deepStrictEqual([got.a, got.d, got.sx, got.sy], [1, -1, 0.996, 1.0015]);
+  // every food lands within a unit or two of where the common frame has it
+  let worst = 0; raw.forEach((q, i) => { const p = L.xfPt(got, q.x, q.y); worst = Math.max(worst, Math.hypot(p[0] - world[i].x, p[1] - world[i].y)); });
+  assert.ok(worst < 3, "worst " + worst);
+});
