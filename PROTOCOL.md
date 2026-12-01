@@ -165,6 +165,12 @@ function rot(e) {
   - boosts: `type` SOFT quando há preço em moedas; `Shop - Coins` vazio (dinheiro real desligado);
   - `PromotionSystemConfiguration.plist`: lista vazia (as promoções de hoje são ofertas a dinheiro);
   - textos: `en_text.json` passou a lista `{k, v}`; `en_client_text.json` mantém o mapa de 2016.
+- Moedas grátis (`110` → `111`): a janela de 2016 só começava a ouvir a resposta no `initialize`
+  (depois da animação), e uma resposta rápida perdia-se ("Processing transaction..." para sempre).
+  O `mc/agario.js` guarda a hora e o timer de cada resposta e a janela usa-a se já chegou. Também
+  já não fica à espera quando o cliente acha que o bónus não está pronto (sai sem pedir nada). O
+  shim põe sempre o `User_timed_event` `hourlyBonus` no `111` (a UI troca todos os timers por esse) e,
+  se o servidor não responder em 6 s, dá à UI um `111` com o timer que conhece (pelo menos 1 minuto).
 - Skins no core: com a config carregada, a UI regista todas as skins no core com a imagem "alta"
   (`Banana_hi.png`), que já não existe. O shim troca pela normal na pasta do manifest
   (`core.registerSkin` intercetado); sem imagem hoje, fica o registo do shim.

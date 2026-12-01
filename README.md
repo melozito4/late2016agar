@@ -54,7 +54,10 @@ The Miniclip Terms forbid unofficial clients: using this can get the account ban
   - `fonts/glyphicons-social-*` (Wayback) and `mc/fonts/Oxygen*` (Google Fonts, OFL): missing from the snapshot.
   - `mc/img`, `mc/core-assets`, `mc/particle` and `mc/atlas`: the 2016 Miniclip UI art from the Wayback
     Machine (the atlas png and xml from the same capture, 2016-11-11, so the sprite rectangles match).
-  - `mc/agario.js`: the 2016 Miniclip UI with one patch: config errors are also logged to the console.
+  - `mc/agario.js`: the 2016 Miniclip UI with these patches: config errors are also logged to the
+    console; the Free Coins window no longer stays on "Processing transaction..." (it only started
+    listening for the reply after its opening animation, so a fast reply was lost, and it waited
+    forever when the client thought the bonus wasn't ready, a bug today's site still has).
 - `loader.js` + `manifest.json`: the Chrome extension.
 - `userscript/`: Tampermonkey script (generated) and its `config.json`.
 - `tools/build-userscript.js`: builds the userscript from `shim.js`.
