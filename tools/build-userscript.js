@@ -20,6 +20,11 @@ if (!assets || !/\/$/.test(assets)) {
 
 // config.json on the main branch (next to the published script) says which release is current
 const latestUrl = updateUrl ? updateUrl.replace(/[^/]+$/, "config.json") : "";
+// raw.githubusercontent.com keeps main's files cached for minutes (and ignores query strings), so
+// the script first asks the GitHub API for main's newest commit and reads config.json at that commit
+const repoMatch = /^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)\/[^/]+$/.exec(updateUrl);
+const shaUrl = repoMatch ? `https://api.github.com/repos/${repoMatch[1]}/${repoMatch[2]}/commits/${repoMatch[3]}` : "";
+const atShaUrl = repoMatch ? `https://raw.githubusercontent.com/${repoMatch[1]}/${repoMatch[2]}/{sha}/${repoMatch[4]}/config.json` : "";
 const assetsPattern = "^https://cdn\\.jsdelivr\\.net/gh/melozito4/late2016agar@v[0-9.]+/site/$";
 const shim = fs.readFileSync(path.join(root, "site", "js", "shim.js"), "utf8");
 if (/<\/script/i.test(shim)) throw new Error("shim.js must not contain </script");
@@ -48,6 +53,8 @@ const body = `
   // release's files on jsDelivr. When it names another release than the one this script carries,
   // that release's shim.js and files are used; if it can't be read in time, the ones above.
   var LATEST = ${JSON.stringify(latestUrl)};
+  // main's newest commit (GitHub API, not cached; 60 requests an hour per IP) and config.json at it
+  var SHA_URL = ${JSON.stringify(shaUrl)}, AT_SHA = ${JSON.stringify(atShaUrl)};
   var ASSETS_RE = ${JSON.stringify(assetsPattern)};
 
   var path = location.pathname.replace(/\\/+$/, "");
@@ -74,8 +81,24 @@ const body = `
   function within(ms, p) {
     return Promise.race([p, new Promise(function (res, rej) { setTimeout(function () { rej(new Error("timeout")); }, ms); })]);
   }
+  function json(url, opts) { return fetch(url, opts).then(function (r) { if (!r.ok) throw new Error(url + " HTTP " + r.status); return r.json(); }); }
+  // config.json at main's newest commit; if the API can't answer (offline, rate limit), main's copy
+  function latestConfig() {
+    var viaSha = !SHA_URL ? Promise.reject(new Error("no repo")) :
+      within(2000, fetch(SHA_URL, { cache: "no-store", headers: { Accept: "application/vnd.github.sha" } })
+        .then(function (r) { if (!r.ok) throw new Error("GitHub API HTTP " + r.status); return r.text(); })
+        .then(function (sha) {
+          sha = sha.trim();
+          if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("bad sha");
+          return json(AT_SHA.replace("{sha}", sha), { cache: "no-store" });
+        }));
+    return viaSha.catch(function (e) {
+      console.warn("[late2016] newest commit not read (" + e.message + "), using main's cached config.json");
+      return within(2500, json(LATEST + "?t=" + Date.now(), { cache: "no-store" }));
+    });
+  }
   var latestP = !LATEST ? Promise.resolve(null) :
-    within(2500, fetch(LATEST + "?t=" + Date.now(), { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }))
+    latestConfig()
       .then(function (j) {
         var a = j && j.assets;
         if (!a || a === ASSETS || !new RegExp(ASSETS_RE).test(a)) return null;
