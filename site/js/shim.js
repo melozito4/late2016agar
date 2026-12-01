@@ -3147,8 +3147,13 @@
           n++;
         }
         if (n < 3) return;
-        var v = b.t.view;
+        // cut to what the server sends it now: the view rectangle while playing; spectating (dead, or
+        // before Play), around its camera (a spectator is sent about 5000 x 2900). Without that, cells
+        // it still holds from where it looked before stretched the area: spectators' cells hidden
+        // where we see nothing, coming and going
+        var v = b.t.view, c = b.t.cam;
         if (v && now - (b.t.viewAt || 0) < 1500) { x0 = Math.max(x0, v[0]); y0 = Math.max(y0, v[1]); x1 = Math.min(x1, v[2]); y1 = Math.min(y1, v[3]); }
+        else if (c && now - (b.t.camAt || 0) < 1500) { x0 = Math.max(x0, c[0] - 2500); y0 = Math.max(y0, c[1] - 1450); x1 = Math.min(x1, c[0] + 2500); y1 = Math.min(y1, c[1] + 1450); }
         if (x1 > x0 && y1 > y0) out.push([x0, y0, x1, y1]);
       });
       ownRects = out; ownKey = key;
