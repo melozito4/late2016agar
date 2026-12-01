@@ -3129,9 +3129,9 @@
     // The part of the map our own connections are sent cells for: the rectangle their cells take
     // up (not the view rectangle the server sends while playing: it's bigger, and the band in between
     // showed nothing, a dark ring), cut to that view rectangle when there is one (a stale cell far
-    // off doesn't stretch it). Spectators show nothing inside it: no cell twice. Matching cell by
-    // cell instead (same place, same size) missed on public servers, where frames are a few units
-    // off: copies in other colours on top of ours, squashed by the jelly physics, blinking.
+    // off doesn't stretch it). Matching only cell by cell (3 units for food) missed on public
+    // servers, where frames are a few units off: copies in other colours on top of ours, squashed
+    // by the jelly physics. See mainSees.
     var ownRects = null, ownKey = "";
     function coverage() {
       var key = sock ? sock.boxes.map(function (b) { return b && !b.cal ? b.world.tick : -1; }).join(",") : "";
@@ -3154,11 +3154,43 @@
       ownRects = out; ownKey = key;
       return out;
     }
+    // our connections' cells on a grid (rebuilt when they update), to find one near a point
+    var GRID = 200, ownGrid = null, ownGridKey = "";
+    function gridOfOwn() {
+      var key = sock ? sock.boxes.map(function (b) { return b && !b.cal ? b.world.tick : -1; }).join(",") : "";
+      if (ownGrid && key === ownGridKey) return ownGrid;
+      var g = new Map();
+      if (sock) sock.boxes.forEach(function (b) {
+        if (!b || b.cal) return;
+        for (var id in b.world.cells) {
+          var c = b.world.cells[id], k = Math.floor(c.x / GRID) * 100000 + Math.floor(c.y / GRID);
+          var l = g.get(k); if (!l) g.set(k, l = []);
+          l.push(c);
+        }
+      });
+      ownGrid = g; ownGridKey = key;
+      return g;
+    }
+    // Does one of our connections show this cell already? Well inside its area (more than DEEP from
+    // the edge of the rectangle its cells take up): yes, whatever it is (no copies over ours). Near
+    // the edge, the area moves every tick: hiding by area there made cells blink, so there it's yes
+    // only when one of our connections has this cell (same size, close by: frames on public
+    // servers are a few units off, a moving cell a tick ahead).
+    var DEEP = 150;
     function mainSees(x, y, size) {
-      var R = coverage(), m = 80 + size; // a moving cell can be a tick further on the spectator
-      for (var i = 0; i < R.length; i++) {
+      var R = coverage(), i;
+      for (i = 0; i < R.length; i++) {
         var r = R[i];
-        if (x >= r[0] - m && x <= r[2] + m && y >= r[1] - m && y <= r[3] + m) return true;
+        if (x >= r[0] + DEEP && x <= r[2] - DEEP && y >= r[1] + DEEP && y <= r[3] - DEEP) return true;
+      }
+      var g = gridOfOwn(), tol = 40 + size * 0.5, ds = Math.max(3, size * 0.15), n = Math.ceil(tol / GRID);
+      var gx = Math.floor(x / GRID), gy = Math.floor(y / GRID);
+      for (var a = gx - n; a <= gx + n; a++) for (var b = gy - n; b <= gy + n; b++) {
+        var l = g.get(a * 100000 + b); if (!l) continue;
+        for (i = 0; i < l.length; i++) {
+          var c = l[i];
+          if (Math.abs(c.x - x) <= tol && Math.abs(c.y - y) <= tol && Math.abs(c.size - size) <= ds) return true;
+        }
       }
       return false;
     }
