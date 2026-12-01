@@ -1446,6 +1446,27 @@
     return { fromServer: fromServer, hookCore: hookCore, logout: logout, loginResponse: loginResponse, deliver: deliver };
   })();
 
+  // an account's data kept up to date from its server's messages (the second cell's account uses
+  // it; the first cell's goes through onAccountMessage). Returns true when something changed.
+  function accountUpdate(u, type, req) {
+    var b = req[type] && req[type][0];
+    if (!u || !b) return false;
+    if (type === 75) Account.walletUpdates(b).forEach(function (w) { u.wallet[w.productId] = w.amount; });
+    else if (type === 81) (pbDecode(b)[1] || []).forEach(function (x) { var s = pbDecode(x); if (s[2] && s[2][0] === 1) u.skin = pbStr(s[3] && s[3][0]); });
+    else if (type === 111) { var te = pbDecode(b); if (te[1]) { var ev = Account.timedEvent(te[1][0]); u.timed[ev.eventId] = ev.seconds; u.timedAt = Date.now(); } }
+    else if (type === 113) {
+      var br = pbDecode(b);
+      if (br[1]) {
+        var bi = Account.boostItem(br[1][0]);
+        menu.syncBoosts(u);
+        u.boosts = u.boosts.filter(function (x) { return x.productId !== bi.productId; });
+        if (bi.seconds > 0) u.boosts.push(bi);
+      }
+    } else if (type === 62) { var go = pbDecode(b); if (go[5]) u.stats = Account.userStats(go[5][0]); }
+    else return false;
+    return true;
+  }
+
   function xpNeeded(level) {
     var t = acct.xpTable;
     if (!t) return 0;
@@ -1517,8 +1538,8 @@
     function hex(c) { return "#" + ("000000" + ((c || 0) >>> 0).toString(16)).slice(-6); }
 
     // boosts keep counting down between server updates
-    function syncBoosts() {
-      var u = acct.user; if (!u) return;
+    function syncBoosts(u) {
+      u = u || acct.user; if (!u) return;
       var now = Date.now(), dt = (now - (u.boostsAt || now)) / 1000;
       u.boosts = u.boosts.map(function (b) { return { productId: b.productId, seconds: b.seconds - dt }; })
         .filter(function (b) { return b.seconds > 0; });
@@ -1564,10 +1585,13 @@
       overlay.addEventListener("click", function (e) { if (e.target === overlay || e.target.classList.contains("late-close")) close(); });
       document.body.appendChild(overlay);
     }
+    // which account a menu acts on: { u: user, send: payload -> bool, after: fn } (default: cell 1's)
+    function main() { var u = user(); return u ? { u: u, send: sendAccount, after: update } : null; }
     function el(tag, cls, text) { var d = document.createElement(tag); if (cls) d.className = cls; if (text != null) d.textContent = text; return d; }
 
-    function openSkins() {
-      var u = user(); if (!u) return;
+    function openSkins(who) {
+      who = who || main(); if (!who) return;
+      var u = who.u;
       var owned = Object.keys(u.wallet).filter(function (id) { return u.wallet[id] > 0 && skins.book.byProduct[id] || /^skin_custom/.test(id) && u.wallet[id] > 0; });
       owned.sort(function (a, b) {
         var ca = /^skin_custom/.test(a), cb = /^skin_custom/.test(b);
@@ -1585,21 +1609,22 @@
         cell.appendChild(pic);
         cell.appendChild(el("span", "late-name", id === "skin_empty" ? "No skin" : nameOf(id) + (e && e.spine ? " (animated)" : "")));
         cell.addEventListener("click", function () {
-          if (!sendAccount(Account.equipSkin(id))) { alert("Not connected to a server yet. Try again in a moment."); return; }
+          if (!who.send(Account.equipSkin(id))) { alert("Not connected to a server yet. Try again in a moment."); return; }
           if (id !== "skin_empty") ensureSkin("skin", "%" + id.replace(/^skin_/, ""));
-          u.skin = id; update();
+          u.skin = id; if (who.after) who.after();
           var prev = grid.querySelector(".late-in-use"); if (prev) prev.classList.remove("late-in-use");
           cell.classList.add("late-in-use");
         });
         grid.appendChild(cell);
       });
       body.appendChild(grid);
-      open("Skins", body);
+      open("Skins" + (who.label ? " · " + who.label : ""), body);
     }
 
-    function openBoosts() {
-      var u = user(); if (!u) return;
-      syncBoosts();
+    function openBoosts(who) {
+      who = who || main(); if (!who) return;
+      var u = who.u;
+      syncBoosts(u);
       var body = el("div");
       body.appendChild(el("p", "late-hint", "Boosts you own. Click one to start it."));
       var grid = el("div", "late-grid");
@@ -1613,17 +1638,18 @@
         cell.appendChild(el("span", "late-name", nameOf(id).replace(/ Tag$/, "") + (active ? " · " + fmt(active.seconds) : " · x" + n)));
         cell.addEventListener("click", function () {
           if (!n || active) return;
-          if (!sendAccount(Account.activateBoost(id))) { alert("Not connected to a server yet. Try again in a moment."); return; }
+          if (!who.send(Account.activateBoost(id))) { alert("Not connected to a server yet. Try again in a moment."); return; }
           close();
         });
         grid.appendChild(cell);
       });
       body.appendChild(grid);
-      open("Boosts", body);
+      open("Boosts" + (who.label ? " · " + who.label : ""), body);
     }
 
-    function openStats() {
-      var u = user(); if (!u) return;
+    function openStats(who) {
+      who = who || main(); if (!who) return;
+      var u = who.u;
       var s = u.stats || {};
       var body = el("div");
       var t = el("table", "table late-stats");
@@ -1636,10 +1662,11 @@
       open(u.name || "Profile", body);
     }
 
-    function claimFreeCoins() {
-      var u = user(); if (!u) return;
+    function claimFreeCoins(who) {
+      who = who || main(); if (!who) return;
+      var u = who.u;
       if (left(u.timed.hourlyBonus || 0, u.timedAt) > 0) return;
-      if (!sendAccount(Account.claimTimed("hourlyBonus"))) alert("Not connected to a server yet. Try again in a moment.");
+      if (!who.send(Account.claimTimed("hourlyBonus"))) alert("Not connected to a server yet. Try again in a moment.");
     }
 
     // The 2016 buttons open the 2016 shop/profile (dead backend: it locks up). Take the clicks first.
@@ -1700,7 +1727,8 @@
       }).catch(function () {});
     }
 
-    return { update: update, syncBoosts: syncBoosts, loadNames: loadNames, openSkins: openSkins, openBoosts: openBoosts, openStats: openStats };
+    return { update: update, syncBoosts: syncBoosts, loadNames: loadNames, openSkins: openSkins, openBoosts: openBoosts, openStats: openStats,
+      claimFreeCoins: claimFreeCoins, skinImg: skinImg, fmt: fmt, left: left, hex: hex };
   })();
 
   // The 2016 page's own login code targets dead APIs (Facebook Graph v2.2, Google+).
@@ -2220,7 +2248,9 @@
             if (box.ws.readyState === 1) box.ws.send(box.t.sendApp(Account.pong(ping[1] ? ping[1][0] : 0)));
           } else if (type === 11) {
             var u = Account.parseLoginResponse(req);
-            if (u) { user2 = u; log("cell 2 logged in as", u.name); updateIndicator(); }
+            if (u) { u.boostsAt = u.timedAt = Date.now(); user2 = u; log("cell 2 logged in as", u.name); updateIndicator(); renderPanel2(); }
+          } else if (accountUpdate(user2, type, req)) {
+            renderPanel2();
           } else if (type === 20) {
             var d = req[20] ? pbDecode(req[20][0]) : {};
             var why = d[1] ? d[1][0] : 0;
@@ -2285,6 +2315,89 @@
 
     function onSwitch() { updateIndicator(); }
 
+    // The second cell's account, in a column of its own left of the first's (2016 look): profile,
+    // coins, XP, Free Coins, its skin (Skins opens the list to equip one) and boosts. Only while
+    // multibox is on with a logged-in second account.
+    var panel2 = null;
+    function send2(payload) {
+      var s = state.socket, b = s && s.boxes && s.boxes[1];
+      if (!b || !b.ws || b.ws.readyState !== 1 || !b.t.ready) return false;
+      b.ws.send(b.t.sendApp(payload));
+      return true;
+    }
+    function who2() { return user2 && !kicked2 ? { u: user2, send: send2, after: renderPanel2, label: user2.name || "cell 2" } : null; }
+    function buildPanel2() {
+      var left = document.getElementById("leftPanel");
+      if (!left || panel2) return;
+      panel2 = document.createElement("div");
+      panel2.id = "leftPanel2";
+      panel2.className = "side-container left-container disable-mouse";
+      // own classes only: the 2016 UI and the shim fill .agario-profile-name, .agario-wallet-label,
+      // .agario-exp-bar… with the first account's data wherever they are
+      panel2.innerHTML =
+        '<div class="agario-panel agario-side-panel"><div class="clearfix" style="margin-bottom:16px">' +
+        '<img class="late2-pic" src="mc/img/profilepic_guest.png"/>' +
+        '<div class="late2-namebox"><div class="late2-wallet">' +
+        '<span class="late2-coins">0</span><img src="mc/img/currency_icon.png"/></div>' +
+        '<div class="late2-name">Cell 2</div></div></div>' +
+        '<div style="position:relative;margin-bottom:-15px" class="clearfix"><div class="late2-exp progress">' +
+        '<span class="late2-xp">0/0</span><div class="progress-bar progress-bar-striped late2-bar" style="width:0%"></div></div>' +
+        '<div class="late2-level">1</div></div></div>' +
+        '<div class="agario-panel agario-side-panel"><button type="button" class="btn btn-primary btn-success btn-freecoins late2-free" style="line-height:24px">Free Coins</button></div>' +
+        '<div class="agario-panel agario-side-panel" style="text-align:center">' +
+        '<div class="late2-skin circle bordered" style="cursor:pointer;width:96px;height:96px;margin:0 auto 8px;border-radius:50%;background:#ddd center/cover;border:3px solid #838383"></div>' +
+        '<button type="button" class="btn btn-primary btn-shop late2-skins" style="line-height:24px;width:48%">Skins</button> ' +
+        '<button type="button" class="btn btn-primary late2-boosts" style="line-height:24px;width:48%">Boosts <span class="late2-boost"></span></button></div>';
+      left.parentNode.insertBefore(panel2, left);
+      var on = function (sel, fn) { panel2.querySelector(sel).addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); var w = who2(); if (w) fn(w); }); };
+      on(".late2-free", function (w) { menu.claimFreeCoins(w); });
+      on(".late2-skins", function (w) { menu.openSkins(w); });
+      on(".late2-skin", function (w) { menu.openSkins(w); });
+      on(".late2-boosts", function (w) { menu.openBoosts(w); });
+      on(".late2-pic", function (w) { menu.openStats(w); });
+      on(".late2-name", function (w) { menu.openStats(w); });
+      var css = document.createElement("style");
+      var shadow = "text-shadow:0 0 3px #000,-1px 0 0 #000,1px 0 0 #000,0 1px 0 #000,0 -1px 0 #000;font-family:Ubuntu,sans-serif;color:#fff";
+      css.textContent = "html.late-two #helloContainer{width:1268px}#leftPanel2{display:none}html.late-two #leftPanel2{display:inline-block}" +
+        "#leftPanel2 .btn[disabled]{opacity:.75}" +
+        // the 2016 profile panel's look (css/master.css), under the column's own classes
+        "#leftPanel2 .late2-pic{cursor:pointer;float:left;display:block;width:64px;height:64px;border-radius:5px;border:2px solid #CCC;margin-right:6px}" +
+        "#leftPanel2 .late2-namebox{float:left;display:table;width:120px;height:64px;position:relative}" +
+        "#leftPanel2 .late2-name{cursor:pointer;vertical-align:middle;margin-top:10px;text-align:center;font-weight:700}" +
+        "#leftPanel2 .late2-wallet{width:100%;border:1px solid #4db800;height:32px;border-radius:6px;position:relative}" +
+        "#leftPanel2 .late2-wallet img{position:absolute;right:8px;top:6px}" +
+        "#leftPanel2 .late2-coins{position:absolute;text-align:right;font-weight:700;line-height:32px;width:80px;height:30px;font-size:13px}" +
+        "#leftPanel2 .late2-exp{height:30px;position:relative;border:2px solid #01612B;margin:0}" +
+        "#leftPanel2 .late2-exp .progress-bar{background-color:#383;border-radius:0 4px 4px 0;transition:none}" +
+        "#leftPanel2 .late2-xp{position:absolute;top:0;bottom:0;left:0;right:0;text-align:center;line-height:26px;font-size:11px;opacity:.75;white-space:nowrap;z-index:1;" + shadow + "}" +
+        "#leftPanel2 .late2-level{position:absolute;top:-13px;right:-16px;width:50px;height:50px;background:url(img/star.png) center/cover;transform:rotate(10deg);text-align:center;line-height:55px;font-size:12pt;" + shadow + "}";
+      document.head.appendChild(css);
+    }
+    function renderPanel2() {
+      buildPanel2();
+      var w = who2(), show = !!(cfg.on && w);
+      document.documentElement.classList.toggle("late-two", show);
+      if (!show || !panel2) return;
+      var u = w.u, q = function (s) { return panel2.querySelector(s); };
+      q(".late2-name").textContent = u.name || "Cell 2";
+      if (u.avatar) q(".late2-pic").src = u.avatar;
+      q(".late2-coins").textContent = u.wallet.coin || 0;
+      var need = xpNeeded(u.level) || Math.max(u.xp, 1);
+      q(".late2-level").textContent = u.level;
+      q(".late2-xp").textContent = u.xp + "/" + need + " XP";
+      q(".late2-bar").style.width = Math.min(88, 88 * u.xp / need).toFixed(2) + "%";
+      var fc = menu.left(u.timed.hourlyBonus || 0, u.timedAt || Date.now()), free = q(".late2-free");
+      free.disabled = fc > 0;
+      free.textContent = fc > 0 ? "Free coins in " + menu.fmt(fc) : "Free Coins";
+      var sk = q(".late2-skin"), img = u.skin && u.skin !== "skin_empty" && menu.skinImg(u.skin), e = u.skin && skins.book.byProduct[u.skin];
+      sk.style.backgroundImage = img ? "url(\"" + img + "\")" : "none";
+      sk.style.backgroundColor = img ? "transparent" : u.skin && u.skin !== "skin_empty" ? menu.hex(e && e.color) : "#ddd";
+      menu.syncBoosts(u);
+      q(".late2-boost").textContent = u.boosts.length ? "(" + u.boosts.length + ")" : "";
+    }
+    setInterval(function () { if (user2) renderPanel2(); }, 1000);
+    document.addEventListener("DOMContentLoaded", renderPanel2);
+
     // the cell nobody controls keeps heading for the last point the mouse gave it (resent now and
     // then, in case the server only keeps a target for a while)
     setInterval(function () {
@@ -2340,7 +2453,9 @@
     }
 
     return { cfg: cfg, attach: attach, onSpawn: onSpawn, onDeath: onDeath, onSwitch: onSwitch, swap: swap, set: set,
-      user2: function () { return user2; } };
+      user2: function () { return user2; },
+      // tests: the second account's column with made-up data (nothing is sent)
+      testUser2: function (u) { user2 = u; renderPanel2(); } };
   })();
 
   window.WebSocket = function (url, protocols) {
@@ -2450,10 +2565,69 @@
         frontCtx = getContext.call(front, "2d");
         back = document.createElement("canvas");
         syncBack();
-        return getContext.apply(back, arguments);
+        return ringHooks(getContext.apply(back, arguments));
       }
       return getContext.apply(this, arguments);
     };
+
+    // Multibox: a pink border around the cells being played. The core draws every cell as a path
+    // (moveTo/lineTo, then fill) in map units; a path whose centre and radius match one of the
+    // played cells (from its connection's world) is kept and stroked in pink at the end of the
+    // frame, over skins and names. Off without multibox.
+    var RING = "#ff4fb4", targets = null, rings = [], pts = new Float64Array(8192), npts = 0;
+    var bx0, by0, bx1, by1;
+    function ringHooks(ctx) {
+      var bp = ctx.beginPath, mt = ctx.moveTo, lt = ctx.lineTo, fl = ctx.fill;
+      function point(x, y) {
+        if (npts < pts.length) { pts[npts++] = x; pts[npts++] = y; }
+        if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
+      }
+      ctx.beginPath = function () { if (targets) { npts = 0; bx0 = by0 = Infinity; bx1 = by1 = -Infinity; } return bp.call(ctx); };
+      ctx.moveTo = function (x, y) { if (targets) point(x, y); return mt.call(ctx, x, y); };
+      ctx.lineTo = function (x, y) { if (targets) point(x, y); return lt.call(ctx, x, y); };
+      ctx.fill = function () {
+        if (targets && npts >= 16) {
+          var cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, r = (bx1 - bx0) / 2;
+          for (var i = 0; i < targets.length; i++) {
+            var tg = targets[i];
+            if (tg.done || Math.abs(r - tg.r) > tg.r * 0.35 + 4) continue;
+            if (Math.abs(cx - tg.x) + Math.abs(cy - tg.y) > Math.max(tg.r * 0.6, 60)) continue;
+            tg.done = true;
+            rings.push({ m: ctx.getTransform(), p: pts.slice(0, npts), w: Math.max(5, tg.r * 0.05) });
+            break;
+          }
+        }
+        return fl.apply(ctx, arguments);
+      };
+      ctx.__ring = { bp: bp, mt: mt, lt: lt };
+      return ctx;
+    }
+    function ringTargets() {
+      var s = state.socket, box = s && s.boxes && s.boxes[1] && s.boxes[s.active];
+      if (!box) return null;
+      var out = [];
+      box.own().forEach(function (id) { var c = box.world.cells[id]; if (c) out.push({ x: c.x, y: c.y, r: c.size, done: false }); });
+      return out.length ? out : null;
+    }
+    function drawRings(ctx) {
+      if (!rings.length || !ctx.__ring) { rings = []; return; }
+      var h = ctx.__ring;
+      ctx.save();
+      ctx.strokeStyle = RING;
+      ctx.lineJoin = "round";
+      for (var i = 0; i < rings.length; i++) {
+        var g = rings[i], p = g.p;
+        ctx.setTransform(g.m);
+        h.bp.call(ctx);
+        h.mt.call(ctx, p[0], p[1]);
+        for (var k = 2; k < p.length; k += 2) h.lt.call(ctx, p[k], p[k + 1]);
+        ctx.closePath();
+        ctx.lineWidth = g.w;
+        ctx.stroke();
+      }
+      ctx.restore();
+      rings = [];
+    }
     function syncBack() {
       if (back.width !== front.width) back.width = front.width;
       if (back.height !== front.height) back.height = front.height;
@@ -2469,7 +2643,9 @@
     function frame(cb, t) {
       if (back) syncBack();
       fps.frames++;
+      targets = back ? ringTargets() : null;
       cb(t);
+      if (targets) { targets = null; drawRings(back.getContext("2d")); }
       dirty = true;
     }
     (function presentLoop() { present(); rAF(presentLoop); })();
