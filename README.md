@@ -27,10 +27,13 @@ userscript or a Chrome extension (Manifest V3).
   default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
   (40 ms) apart so every split lands.
 - Multibox (settings: "Multibox" and the second cell's account: guest, Facebook or Google, not the
-  same as the first cell's): a second cell on a second connection to the same server and party. Tab
-  ("Switch cell") switches which one you play and see; the other one stays still. When the cell you
-  play dies and the other lives, the view switches to it and the dead one respawns; the menu comes
-  up only when both are dead. Play spawns both.
+  same as the first cell's): a second cell on a second connection to the same server and party.
+  Both cells and what each one sees are on screen together (zoom out to see both fields of view;
+  the camera sits between them). Tab ("Switch cell") chooses which one follows the mouse, splits and
+  feeds; the other stays still. When a cell dies and the other lives, play goes on with the other and
+  the dead one respawns; the menu comes up only when both are dead. Play spawns both. When the first
+  cell plays as a guest and the second is logged in, the menu (coins, shop, free coins) is the
+  second cell's account.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
   smoother edges and text). The default is Retina (the screen's own resolution).
@@ -54,6 +57,8 @@ userscript or a Chrome extension (Manifest V3).
   shop shows every skin that has a coin price all the time; buying one whose promotion isn't running
   today may be refused by the server.
 - Skins with no coin price (offer bundles, event rewards) and animated skins only show under Owned.
+- Facebook login: on some accounts today's server refuses it ("not authorized by realm"); the cell then
+  plays as a guest (no retry loop) and the status says so.
 - One login per account: if the same account logs in on another tab, this one becomes a guest
   ("Logged in on another tab") instead of both tabs kicking each other forever.
 - Captcha: if the server ever rejects the session, the client can't show it.
