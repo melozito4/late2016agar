@@ -170,3 +170,6 @@ function rot(e) {
   (`core.registerSkin` intercetado); sem imagem hoje, fica o registo do shim.
 - Imagens: em 2016 vinham do próprio agar.io. Agora vêm do jsDelivr/extensão e dos servidores da
   Miniclip (todos com CORS) e levam `crossOrigin="anonymous"`, senão o OpenFL não lê os píxeis.
+  Os da Miniclip só mandam `Access-Control-Allow-Origin` a pedidos com `Origin` e não mandam
+  `Vary: Origin`: uma cópia em cache de um pedido normal (site de hoje, core antes disto) não tem o
+  cabeçalho e a imagem falha (na loja e no jogo). Por isso os pedidos CORS levam `?late2016=cors`.

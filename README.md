@@ -22,6 +22,8 @@ userscript or a Chrome extension (Manifest V3).
   mass boosts (use the ones you own, timers), all with
   the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
+- The panel under the menu shows what 2016 showed with an adblocker ("a personal appeal from An
+  Unnamed Cell", `blocker.png`): there are no ads.
 
 ## Known limits
 
