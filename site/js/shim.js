@@ -294,7 +294,14 @@
         var w = b[2] - b[0], h = b[3] - b[1];
         var isBorder = !this.border ? (w > 5000 && h > 5000 && Math.abs(w - h) < w * 0.05)
           : (Math.abs(w - (this.border[2] - this.border[0])) < 1 && Math.abs(h - (this.border[3] - this.border[1])) < 1);
-        if (!isBorder) { this._count(this.stats.dropIn, "64view"); return; }
+        if (!isBorder) {
+          // while playing: the part of the map this connection is sent (in our frame); the full
+          // map mode leaves those cells to this connection
+          var vo = this.normalize && this.off ? this.off : { x: 0, y: 0 };
+          this.view = [b[0] - vo.x, b[1] - vo.y, b[2] - vo.x, b[3] - vo.y]; this.viewAt = Date.now();
+          this._count(this.stats.dropIn, "64view");
+          return;
+        }
         this.border = b;
         var bo = new Uint8Array(u8.subarray(0, 33));
         if (this.normalize) {
@@ -2129,12 +2136,14 @@
       self.readyState = 1;
       self._fire("open", { type: "open" });
       multibox.attach(self);
+      fullmap.start(self);
     };
     b0.ws.onerror = function () { self._fire("error", { type: "error" }); };
     b0.ws.onclose = function (e) {
       self.readyState = 3;
       log("closed", e.code, e.reason, JSON.stringify(b0.t.stats));
       self._closeBox(1);
+      if (state.socket === self) fullmap.stop();
       self._fire("close", { type: "close", code: e.code, reason: e.reason, wasClean: e.wasClean });
     };
   }
@@ -2234,7 +2243,7 @@
       (this.ownEver || (this.ownEver = {}))[oid] = 1; // on the core's own-id list until 20/18
     } else if (op === 18 || op === 20) {
       this.coreOwn = {}; this.ownEver = {}; this.track = {}; this.stuck = {};
-      if (op === 18) { this.dead = {}; this.coreCells = {}; }
+      if (op === 18) { this.dead = {}; this.coreCells = {}; fullmap.onCoreReset(); }
     } else if (op === 16) {
       // what the core holds (any cell), and where our cells were last sent (see stuckOwn)
       var up = cellUpdates(b), cc = this.coreCells || (this.coreCells = {}), tr = this.track || (this.track = {});
@@ -2381,6 +2390,7 @@
   LateSocket.prototype.close = function (c, r) {
     this.readyState = 2;
     this._closeBox(1);
+    if (state.socket === this) fullmap.stop();
     try { this._ws.close(c, r); } catch (e) {}
   };
   LateSocket.prototype.addEventListener = function (t, fn) { (this._ls[t] = this._ls[t] || []).push(fn); };
@@ -2738,6 +2748,188 @@
       testUser2: function (u) { user2 = u; renderPanel2(); } };
   })();
 
+  // ---- full map (setting "Full map", parties only): 15 more connections, no account, spectate in
+  // free roam, each parked over its own part of the map (3 columns x 5 rows: a spectator is sent
+  // about 5100 x 3000 of the 14142 x 14142 map, so 15 cover it all). Each one hands the core the
+  // cells in its part that our own connections aren't sent (outside their view rectangles), under
+  // ids of their own: the whole map on one screen, like the two multibox views together. Zoom out
+  // to see it (Unlimited zoom).
+  var FM_KEY = "late2016_fullmap";
+  var fullmap = api.fullmap = (function () {
+    var cfg = { on: false };
+    try { cfg.on = localStorage.getItem(FM_KEY) === "1"; } catch (e) {}
+    var COLS = 3, ROWS = 5, SID0 = 0xF0000000;
+    var specs = [], sock = null, nextSid = SID0, sweepTimer = null;
+
+    function inParty() { return state.mode === ":party" && !!state.partyToken; }
+    function active() { return cfg.on && inParty(); }
+    // the map in our frame (normalized), from the first connection
+    function mapRect(s) {
+      var t = s && s.boxes[0] && s.boxes[0].t;
+      if (!t || !t.border || !t.off) return null;
+      return [t.border[0] - t.off.x, t.border[1] - t.off.y, t.border[2] - t.off.x, t.border[3] - t.off.y];
+    }
+    function tileRect(R, k) {
+      var w = (R[2] - R[0]) / COLS, h = (R[3] - R[1]) / ROWS, c = k % COLS, r = Math.floor(k / COLS);
+      return [R[0] + c * w, R[1] + r * h, R[0] + (c + 1) * w, R[1] + (r + 1) * h];
+    }
+    function inRect(v, x, y) { return x >= v[0] && x < v[2] && y >= v[1] && y < v[3]; }
+    // does one of our own connections show this cell? (its view rectangle while playing, else what
+    // its world has around there)
+    function mainSees(x, y, size) {
+      var now = Date.now();
+      for (var i = 0; i < 2; i++) {
+        var b = sock && sock.boxes[i];
+        if (!b) continue;
+        var v = b.t.view;
+        if (v && now - (b.t.viewAt || 0) < 1500) {
+          if (x >= v[0] - size && x <= v[2] + size && y >= v[1] - size && y <= v[3] + size) return true;
+        } else if (b.world.bbox && x >= b.world.bbox[0] && x <= b.world.bbox[2] && y >= b.world.bbox[1] && y <= b.world.bbox[3]) return true;
+      }
+      return false;
+    }
+    // a cell for the core (2016 op 16 record): full the first time, position/size after
+    function record(w, sid, c, full) {
+      var fl = (c.flags || 0) | (full ? 0x02 | (c.skin && c.skin.length ? 0x04 : 0) | (c.name && c.name.length ? 0x08 : 0) : 0);
+      w.u32(sid).u32(c.x | 0).u32(c.y | 0).u8(c.size & 255).u8((c.size >> 8) & 255).u8(fl);
+      if (full) {
+        w.bytes(c.rgb || [128, 128, 128]);
+        if (fl & 0x04) w.bytes(c.skin).u8(0);
+        if (fl & 0x08) w.bytes(c.name).u8(0);
+      }
+    }
+    // what spectator sp hands the core for these of its cells (ids), and the ones it lost (gone)
+    function push(sp, ids, gone) {
+      if (!sock || sock.readyState !== 1 || state.socket !== sock) return;
+      var R = mapRect(sock); if (!R) return;
+      var tile = tileRect(R, sp.k), w = new Writer().u8(16).u8(0).u8(0), out = [], any = false;
+      (gone || []).forEach(function (id) {
+        var sid = sp.sids[id];
+        if (sid !== undefined && sp.shown[sid]) { out.push(sid); delete sp.shown[sid]; }
+        delete sp.sids[id];
+      });
+      ids.forEach(function (id) {
+        var c = sp.w.cells[id]; if (!c) return;
+        var sid = sp.sids[id];
+        if (sid === undefined) sid = sp.sids[id] = (nextSid++ >>> 0);
+        var want = inRect(tile, c.x, c.y) && !mainSees(c.x, c.y, c.size);
+        if (want) { record(w, sid, c, !sp.shown[sid]); sp.shown[sid] = 1; any = true; }
+        else if (sp.shown[sid]) { out.push(sid); delete sp.shown[sid]; }
+      });
+      if (!any && !out.length) return;
+      w.u32(0).u8(out.length & 255).u8(out.length >> 8);
+      out.forEach(function (sid) { w.u32(sid); });
+      sock._toCore(w.out());
+    }
+    function removeAll(sp) {
+      var out = Object.keys(sp.shown).map(Number);
+      sp.shown = {};
+      if (!out.length || !sock || sock.readyState !== 1 || state.socket !== sock) return;
+      var w = new Writer().u8(16).u8(0).u8(0).u32(0).u8(out.length & 255).u8(out.length >> 8);
+      out.forEach(function (sid) { w.u32(sid); });
+      sock._toCore(w.out());
+    }
+    function send(sp, u8) {
+      if (!sp.ws || sp.ws.readyState !== 1) return;
+      var out = sp.t.fromCore(u8);
+      for (var i = 0; i < out.toServer.length; i++) sp.ws.send(out.toServer[i]);
+    }
+    function mouseTo(x, y) {
+      var a = new Uint8Array(13), dv = new DataView(a.buffer);
+      a[0] = 16; dv.setInt32(1, Math.round(x), true); dv.setInt32(5, Math.round(y), true);
+      return a;
+    }
+    function open(k, s) {
+      if (!active() || sock !== s || state.socket !== s || s.readyState !== 1) return;
+      var ep = state.endpoint, t = new Translator(ep), w = new World();
+      var sp = { k: k, t: t, w: w, ws: null, sids: {}, shown: {}, timer: null };
+      t.normalize = true;
+      t.onCell = onCell; // their skins get registered too
+      t.onApp = function (payload) { // account pings: answered, or the server drops the connection
+        Account.openEnvelope(payload, inflate).then(function (req) {
+          if (req && req[1] && req[1][0] === 30 && req[30]) {
+            var ping = pbDecode(req[30][0]);
+            if (sp.ws && sp.ws.readyState === 1) sp.ws.send(t.sendApp(Account.pong(ping[1] ? ping[1][0] : 0)));
+          }
+        }).catch(function () {});
+      };
+      t.onReady = function () {
+        // spectate, then free roam (the 2016 Q), then park over its part of the map
+        setTimeout(function () { send(sp, new Uint8Array([1])); }, 300);
+        setTimeout(function () { send(sp, new Uint8Array([18])); }, 1300);
+        sp.timer = setInterval(function () {
+          var R = mapRect(sock); if (!R) return;
+          var tr = tileRect(R, k);
+          send(sp, mouseTo((tr[0] + tr[2]) / 2, (tr[1] + tr[3]) / 2));
+        }, 250);
+      };
+      var ws = sp.ws = new RealWS("wss://" + ep + "?party_id=" + encodeURIComponent(state.partyToken));
+      ws.binaryType = "arraybuffer";
+      ws.onopen = function () { Translator.handshake().forEach(function (p) { ws.send(p); }); };
+      ws.onmessage = function (e) {
+        var out;
+        try { out = t.fromServer(e.data); } catch (err) { return; }
+        for (var i = 0; i < out.toServer.length; i++) ws.send(out.toServer[i]);
+        for (var j = 0; j < out.toCore.length; j++) {
+          var b = out.toCore[j];
+          if (b[0] === 18) { removeAll(sp); sp.sids = {}; }
+          w.apply(b);
+          if (b[0] === 16) {
+            var up = cellUpdates(b);
+            push(sp, up.cells.map(function (c) { return c.id; }), up.gone);
+          }
+        }
+      };
+      ws.onclose = function () {
+        clearInterval(sp.timer);
+        removeAll(sp);
+        if (specs[k] === sp) specs[k] = null;
+        setTimeout(function () { if (!specs[k]) open(k, s); }, 3000); // dropped: again in a moment
+      };
+      specs[k] = sp;
+      log("full map: spectator", k + 1, "of", COLS * ROWS);
+    }
+    function start(s) {
+      if (!active() || !s || s.readyState !== 1 || sock === s) return;
+      stop();
+      sock = s;
+      for (var k = 0; k < COLS * ROWS; k++) (function (k) { setTimeout(function () { open(k, s); }, k * 150); })(k);
+      // cells that don't move (food) aren't in updates: every half second each spectator checks
+      // all of its cells again (our views move over them)
+      sweepTimer = setInterval(function () {
+        // our connections' areas when they have no view rectangle (not playing): their cells' extent
+        for (var i = 0; i < 2; i++) {
+          var b = sock && sock.boxes[i]; if (!b) continue;
+          var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, cs = b.world.cells;
+          for (var id in cs) { var c = cs[id]; if (c.x < x0) x0 = c.x; if (c.x > x1) x1 = c.x; if (c.y < y0) y0 = c.y; if (c.y > y1) y1 = c.y; }
+          b.world.bbox = x1 >= x0 ? [x0, y0, x1, y1] : null;
+        }
+        specs.forEach(function (sp) { if (sp) push(sp, Object.keys(sp.w.cells).map(Number), null); });
+      }, 500);
+    }
+    function stop() {
+      clearInterval(sweepTimer); sweepTimer = null;
+      var old = specs; specs = [];
+      old.forEach(function (sp) {
+        if (!sp) return;
+        clearInterval(sp.timer);
+        removeAll(sp);
+        sp.ws.onclose = sp.ws.onmessage = null;
+        try { sp.ws.close(); } catch (e) {}
+      });
+      sock = null;
+    }
+    // the core was cleared (18): what the spectators had shown is gone
+    function onCoreReset() { specs.forEach(function (sp) { if (sp) sp.shown = {}; }); }
+    function set(on) {
+      cfg.on = !!on;
+      try { localStorage.setItem(FM_KEY, cfg.on ? "1" : "0"); } catch (e) {}
+      if (active()) start(state.socket); else stop();
+    }
+    return { cfg: cfg, active: active, start: start, stop: stop, set: set, onCoreReset: onCoreReset,
+      count: function () { return specs.filter(Boolean).length; }, COLS: COLS, ROWS: ROWS };
+  })();
+
   window.WebSocket = function (url, protocols) {
     // Only game sockets dialled after our findServer go through the translator.
     if (state.endpoint && /^wss?:\/\//.test(url) && !/miniclippt\.com/.test(url)) return new LateSocket(url);
@@ -2862,10 +3054,41 @@
     // the cell id. The world and the id's offset are found once in the core's memory from the ids
     // it got in op 32 (its own-id list, world+576, holds exactly those). Off without multibox.
     var RING = "#ff4fb4", targets = null, fills = 0, npts = 0, matched = 0;
+    // Map border (setting "Map border"): drawn by the core's own frame too, as soon as the core
+    // has set up the map's transform (the translate right after its scale), so it moves with the
+    // map and every cell is drawn over it.
+    var mapBorder = api.mapBorder = { on: false }, afterScale = false, borderDone = false;
+    try { mapBorder.on = localStorage.getItem("late2016_border") === "1"; } catch (e) {}
+    function borderRect() {
+      var s = state.socket, t = s && s.boxes[0] && s.boxes[0].t;
+      if (!t || !t.border) return null;
+      var o = t.normalize && t.off ? t.off : { x: 0, y: 0 };
+      return [t.border[0] - o.x, t.border[1] - o.y, t.border[2] - o.x, t.border[3] - o.y];
+    }
     var bx0, by0, bx1, by1;
     var heap = { W: 0, ID: -1, at: 0, tries: 0 };
     function ringHooks(ctx) {
       var sv = ctx.save, bp = ctx.beginPath, mt = ctx.moveTo, lt = ctx.lineTo, ar = ctx.arc, fl = ctx.fill, st = ctx.stroke;
+      var sc = ctx.scale, tr = ctx.translate, rs = ctx.restore, rc = ctx.rect;
+      ctx.scale = function () { afterScale = true; return sc.apply(ctx, arguments); };
+      ctx.translate = function () {
+        var r = tr.apply(ctx, arguments);
+        if (afterScale) {
+          afterScale = false;
+          var R = mapBorder.on && !borderDone ? borderRect() : null;
+          if (R) {
+            borderDone = true;
+            sv.call(ctx);
+            bp.call(ctx);
+            rc.call(ctx, R[0], R[1], R[2] - R[0], R[3] - R[1]);
+            ctx.strokeStyle = RING;
+            ctx.lineWidth = Math.max(25, 4 / (Math.abs(ctx.getTransform().a) || 1));
+            st.call(ctx);
+            rs.call(ctx);
+          }
+        }
+        return r;
+      };
       function point(x, y) {
         npts++;
         if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
@@ -2999,6 +3222,7 @@
       if (back) syncBack();
       fps.frames++;
       targets = back ? ringTargets() : null;
+      afterScale = false; borderDone = false;
       matched = 0;
       try { cb(t); } finally { fps.rings = targets ? matched : 0; targets = null; } // rings: borders in this frame
       dirty = true;
@@ -3126,6 +3350,16 @@
     var lab = document.createElement("label");
     lab.innerHTML = '<input type="checkbox" id="lateZoom"><span>Unlimited zoom</span>';
     opts.appendChild(lab);
+    // map border, full map (parties)
+    [["lateBorder", "Map border", function () { return api.mapBorder.on; }, function (v) { api.mapBorder.on = v; try { localStorage.setItem("late2016_border", v ? "1" : "0"); } catch (e) {} }],
+     ["lateFullmap", "Full map (party)", function () { return fullmap.cfg.on; }, function (v) { fullmap.set(v); }]].forEach(function (o) {
+      var l = document.createElement("label");
+      l.innerHTML = '<input type="checkbox" id="' + o[0] + '"><span>' + o[1] + "</span>";
+      opts.appendChild(l);
+      var c = l.querySelector("input");
+      c.checked = !!o[2]();
+      c.addEventListener("change", function () { o[3](c.checked); });
+    });
     var cb = lab.querySelector("input");
     cb.checked = !!window.__lateZoomUnlimited;
     cb.addEventListener("change", function () {
