@@ -2137,6 +2137,7 @@
               self._removeFromCore(stuck, true);
               stuck.forEach(function (g) { delete coreOwn[g]; });
             }
+            self._heapGhosts(now);
             var why = {}, ghosts = findGhosts(coreOwn, self.ghostSince || (self.ghostSince = {}), self.boxes, now, why);
             if (ghosts.length) {
               ghosts.forEach(function (g) {
@@ -2206,6 +2207,33 @@
       return;
     }
     this._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
+  };
+  // The last word on ghosts: the cells the core's camera follows, read from its memory (see
+  // api.coreCells). One that isn't a live cell of ours on either connection (in its world and on its
+  // list of our cells) for 0.7 s is removed and kept out; if the core still has it as ours 0.6 s
+  // later, it's taken off the camera's list in the core's memory.
+  LateSocket.prototype._heapGhosts = function (now) {
+    var cells = api.coreCells ? api.coreCells() : null;
+    if (!cells) return;
+    var self = this, seen = {}, hg = this.heapGhost || (this.heapGhost = {});
+    var owns = this.boxes.map(function (b) { var o = {}; if (b) b.own().forEach(function (id) { o[id] = 1; }); return o; });
+    cells.forEach(function (c) {
+      var live = self.boxes.some(function (b, i) { return b && owns[i][c.id] && b.world.cells[c.id]; });
+      if (live) return;
+      seen[c.p] = 1;
+      var g = hg[c.p] || (hg[c.p] = { id: c.id, since: now, removed: 0 });
+      if (g.id !== c.id) { g.id = c.id; g.since = now; g.removed = 0; }
+      if (!g.removed && now - g.since >= 700) {
+        g.removed = now;
+        log("multibox: ghost", c.id, "followed by the camera but not a live cell of ours (size " + Math.round(c.r) + ")");
+        self._dropFromCore([c.id], true);
+      } else if (g.removed && now - g.removed >= 600) {
+        var ok = api.coreRemoveOwn && api.coreRemoveOwn(c.p);
+        log("multibox: ghost", c.id, "still followed after its removal: taken off the camera's list", ok);
+        g.removed = now;
+      }
+    });
+    for (var p in hg) if (!seen[p]) delete hg[p];
   };
   // the core's own cells right now: on screen and on its own-id list (op 32, until 20/18)
   LateSocket.prototype._coreOwnNow = function () {
