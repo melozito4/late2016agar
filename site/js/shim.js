@@ -1675,14 +1675,18 @@
   } catch (e) {}
 
   // ---- frame rate: the core's main loop runs on requestAnimationFrame, i.e. in step with the screen
-  // (144 Hz screen: 144 fps). ?late_fps=N runs it on a timer up to N fps instead: frames out of step
-  // with the screen aren't shown any sooner, and when they come faster than the GPU takes them Chrome
-  // holds the page back, so it's off by default. Only the core's loop: the 2016 UI keeps rAF.
+  // (144 Hz screen: 144 fps). A cap (240, 500) or uncapped runs it on a MessageChannel loop instead
+  // (no 4 ms setTimeout floor; each frame is its own task, so input, network and the compositor
+  // still get in between). The screen shows at most its refresh rate; more frames only mean the one
+  // shown is newer. Chosen in the settings (under the quality menu) or with ?late_fps=N / 0 (vsync).
+  // Only the core's loop: the 2016 UI keeps requestAnimationFrame.
+  var FPS_KEY = "late2016_fps", UNCAPPED = 100000;
   var fps = api.fps = { cap: 0, frames: 0, value: 0 };
   (function () {
+    try { var saved = localStorage.getItem(FPS_KEY); if (saved) fps.cap = +saved || 0; } catch (e) {}
     var m = /[?&]late_fps=(\d+)/.exec(location.search);
-    if (m) fps.cap = Math.min(1000, +m[1]);
-    var rAF = window.requestAnimationFrame.bind(window), coreLoop = null, next = 0;
+    if (m) fps.cap = +m[1];
+    var rAF = window.requestAnimationFrame.bind(window), coreLoop = null, next = 0, pending = null;
     function isCoreLoop(cb) {
       if (cb === coreLoop) return true;
       if (coreLoop) return false;
@@ -1690,15 +1694,44 @@
       coreLoop = cb;
       return true;
     }
+    var chan = new MessageChannel();
+    chan.port1.onmessage = function () {
+      var cb = pending;
+      if (!cb) return;
+      var now = performance.now();
+      if (fps.cap < UNCAPPED && now < next) { chan.port2.postMessage(0); return; } // not due yet
+      pending = null;
+      if (fps.cap < UNCAPPED) next = Math.max(next + 1000 / fps.cap, now - 1000 / fps.cap);
+      fps.frames++;
+      cb(now);
+    };
     window.requestAnimationFrame = function (cb) {
       if (typeof cb !== "function" || !isCoreLoop(cb)) return rAF(cb);
-      var run = function (t) { fps.frames++; cb(t); };
-      if (!fps.cap || document.hidden) return rAF(run);
-      var now = performance.now(), step = 1000 / fps.cap;
-      next = Math.max(next + step, now);
-      return setTimeout(function () { run(performance.now()); }, next - now);
+      if (!fps.cap || document.hidden) return rAF(function (t) { fps.frames++; cb(t); });
+      pending = cb;
+      chan.port2.postMessage(0);
+      return 0;
+    };
+    fps.set = function (cap) {
+      fps.cap = +cap || 0;
+      try { localStorage.setItem(FPS_KEY, String(fps.cap)); } catch (e) {}
     };
   })();
+
+  // FPS choice in the settings, under the quality menu
+  document.addEventListener("DOMContentLoaded", function () {
+    var q = document.getElementById("quality");
+    if (!q || !q.parentNode) return;
+    var sel = document.createElement("select");
+    sel.id = "late-fps-mode"; sel.className = "form-control"; sel.style.marginTop = "6px";
+    [["0", "FPS: screen (vsync)"], ["240", "FPS: 240"], ["500", "FPS: 500"], [String(UNCAPPED), "FPS: uncapped"]].forEach(function (o) {
+      var opt = document.createElement("option"); opt.value = o[0]; opt.textContent = o[1]; sel.appendChild(opt);
+    });
+    sel.value = String(fps.cap >= UNCAPPED ? UNCAPPED : fps.cap);
+    if (sel.selectedIndex < 0) { var o = document.createElement("option"); o.value = String(fps.cap); o.textContent = "FPS: " + fps.cap; sel.appendChild(o); sel.value = o.value; }
+    sel.addEventListener("change", function () { fps.set(sel.value); });
+    q.parentNode.insertBefore(sel, q.nextSibling);
+  });
 
   // ---- small FPS counter, top left: frames the core actually drew in the last second
   document.addEventListener("DOMContentLoaded", function () {
