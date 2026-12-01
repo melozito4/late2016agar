@@ -11,6 +11,7 @@
   "use strict";
 
   var CFG = {
+    version: "0.9.6", // shown next to the FPS counter; a test checks it matches manifest.json
     master: "https://webbouncer-live-v8-0.agario.miniclippt.com",
     protocolVersion: 23,
     clientVersion: 31129,
@@ -758,7 +759,9 @@
       if (c !== undefined) return c;
       c = local;
       if (other && x !== undefined) {
-        var best = -1, bestD = 40 + size * 0.2, cells = other.cells, me0 = { flags: flags, size: size };
+        // strict (same tick): a looser limit matched small split pieces with the other half; one id
+        // then stood for two cells and a ghost stayed behind. What misses here dedupeBoxes merges.
+        var best = -1, bestD = 6 + size * 0.02, cells = other.cells, me0 = { flags: flags, size: size };
         for (var id in cells) {
           var o = cells[id];
           if (claimed[id] !== undefined || !sameKind(me0, o)) continue;
@@ -856,11 +859,50 @@
     return drops;
   }
 
+  // Multibox safety net for the camera: the core centres on the cells it got in op 32 until it's
+  // told they're gone. An id it has as ours that is no longer ours on either connection, or that no
+  // connection shows any more, gets no updates: it stays frozen where it was and drags the camera
+  // (a small leftover of a split). After a second like that it's removed from the core.
+  // coreOwn: id -> 1 (what the core has as ours); since: id -> when it was first seen orphaned.
+  // Returns the ids to remove (and forgets them in coreOwn).
+  function findGhosts(coreOwn, since, boxes, now) {
+    var own = {}, seen = {}, out = [], id;
+    boxes.forEach(function (b) {
+      if (!b) return;
+      b.own().forEach(function (o) { own[o] = 1; });
+      for (var c in b.world.cells) seen[c] = 1;
+    });
+    for (id in coreOwn) {
+      if (own[id] && seen[id]) { delete since[id]; continue; }
+      if (since[id] === undefined) { since[id] = now; continue; }
+      if (now - since[id] >= 1000) { out.push(+id); delete since[id]; delete coreOwn[id]; }
+    }
+    for (id in since) if (!coreOwn[id]) delete since[id];
+    return out;
+  }
+  // ids a cell update takes away (eaten, then the removal list)
+  function cellsGone(u8) {
+    var r = new Reader(u8, 1), out = [], i;
+    var eat = r.u16();
+    for (i = 0; i < eat; i++) { r.p += 4; out.push(r.u32()); }
+    while (r.left() >= 4) {
+      if (!r.u32()) break;
+      r.p += 10;
+      var fl = r.u8();
+      if (fl & 0x80) r.p++;
+      if (fl & 0x02) r.p += 3;
+      if (fl & 0x04) r.strBytes();
+      if (fl & 0x08) r.strBytes();
+    }
+    if (r.left() >= 2) { var n = r.u16(); for (i = 0; i < n && r.left() >= 4; i++) out.push(r.u32()); }
+    return out;
+  }
+
   var api = {
     CFG: CFG, murmur2: murmur2, rotateKey: rotateKey, xorInPlace: xorInPlace, lz4Block: lz4Block,
     Translator: Translator, findServerBody: findServerBody, bouncerBody: bouncerBody, splitRegionMode: splitRegionMode,
     pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells, aliasIds: aliasIds,
-    dedupeBoxes: dedupeBoxes, tickDistance: tickDistance
+    dedupeBoxes: dedupeBoxes, tickDistance: tickDistance, findGhosts: findGhosts, cellsGone: cellsGone
   };
   root.Late2016 = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -1948,6 +1990,11 @@
             [self.boxes[0] && self.boxes[0].own(), self.boxes[1] && self.boxes[1].own()], self.known, self.owner) : b);
           // after the packet that still names them: duplicates of one cell leave (see dedupeBoxes)
           if (merged) self._dropFromCore(dedupeBoxes(self.boxes, self.known));
+          var now = Date.now();
+          if (merged && now - (self._ghostAt || 0) >= 250) {
+            self._ghostAt = now;
+            self._dropFromCore(findGhosts(self.coreOwn, self.ghostSince || (self.ghostSince = {}), self.boxes, now), true);
+          }
         }
         else if (op === 32 || op === 20) self._toCore(b);           // our cells, from either connection
         else if (op === 18) { if (merged) self._resetMerged(idx); else self._toCore(b); }
@@ -1968,18 +2015,23 @@
     return box;
   };
   LateSocket.prototype._toCore = function (b) {
+    // what the core has as our cells (see findGhosts)
+    var op = b[0], co = this.coreOwn || (this.coreOwn = {});
+    if (op === 32 && b.length >= 5) co[new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(1, true)] = 1;
+    else if (op === 18 || op === 20) this.coreOwn = {};
+    else if (op === 16) cellsGone(b).forEach(function (g) { delete co[g]; });
     this._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
   };
-  // remove cells from the core (only ids it has)
-  LateSocket.prototype._dropFromCore = function (ids) {
+  // remove cells from the core: duplicates (only ids it shows) or ghosts of our cells (always)
+  LateSocket.prototype._dropFromCore = function (ids, ghosts) {
     var known = this.known, owner = this.owner, gone = [];
     for (var i = 0; i < ids.length; i++) {
-      if (known && known[ids[i]]) gone.push(ids[i]);
+      if (ghosts || (known && known[ids[i]])) gone.push(ids[i]);
       if (known) delete known[ids[i]];
       if (owner) delete owner[ids[i]];
     }
     if (!gone.length) return;
-    log("multibox: merged", gone.length, "duplicate cell(s)");
+    log("multibox: removed", gone.length, ghosts ? "ghost cell(s) of ours" : "duplicate cell(s)", gone.join(","));
     var w = new Writer().u8(16).u8(0).u8(0).u32(0).u8(gone.length & 255).u8(gone.length >> 8);
     gone.forEach(function (g) { w.u32(g); });
     this._toCore(w.out());
@@ -2547,7 +2599,7 @@
       var now = performance.now();
       fps.value = Math.round((fps.frames - lastFrames) * 1000 / (now - last));
       last = now; lastFrames = fps.frames;
-      el.textContent = fps.value + " FPS";
+      el.textContent = fps.value + " FPS · v" + CFG.version;
     }, 500);
   });
 

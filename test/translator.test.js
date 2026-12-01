@@ -484,3 +484,46 @@ test("multibox: first sight matches a fast cell against where the other connecti
   L.aliasIds(q, { alias: {}, claimed: {} }, a.world);
   assert.strictEqual(new DataView(q.buffer).getUint32(3, true), 100);
 });
+
+test("multibox: small split pieces aren't matched with the other half on first sight", () => {
+  const a = box();
+  for (let n = 0; n < 3; n++) a.world.apply(cellPacket([[10, 2000 + n * 80, 500, 10], [11, 2020 + n * 80, 500, 10]]));
+  const me = { alias: {}, claimed: {} };
+  const p = cellPacket([[77, 2000 + 2 * 80 + 20 + 1, 500, 10]]); // the second piece, at the same tick
+  L.aliasIds(p, me, a.world);
+  assert.strictEqual(new DataView(p.buffer).getUint32(3, true), 11);
+  const q = cellPacket([[78, 2000 + 2 * 80 + 10, 500, 10]]); // between the two: matches neither
+  L.aliasIds(q, { alias: {}, claimed: {} }, a.world);
+  assert.strictEqual(new DataView(q.buffer).getUint32(3, true), 78);
+});
+
+test("multibox: an id the core has as ours that's gone from both connections is a ghost after a second", () => {
+  const a = box([1]), b = box([5]);
+  a.world.apply(cellPacket([[1, 0, 0, 50]]));
+  b.world.apply(cellPacket([[5, 100, 0, 50]]));
+  const coreOwn = { 1: 1, 5: 1, 9: 1 }, since = {}; // 9: a split piece nobody has any more
+  assert.deepStrictEqual(L.findGhosts(coreOwn, since, [a, b], 1000), []);
+  assert.deepStrictEqual(L.findGhosts(coreOwn, since, [a, b], 1500), []);
+  assert.deepStrictEqual(L.findGhosts(coreOwn, since, [a, b], 2000), [9]);
+  assert.deepStrictEqual(Object.keys(coreOwn).sort(), ["1", "5"]);
+  // ours on paper but no connection shows it (frozen): also a ghost
+  const c = box([3]); const co = { 3: 1 }, s2 = {};
+  L.findGhosts(co, s2, [c, null], 0);
+  assert.deepStrictEqual(L.findGhosts(co, s2, [c, null], 1000), [3]);
+  // a cell that comes back in time is not
+  const d = box([4]); const co2 = { 4: 1 }, s3 = {};
+  L.findGhosts(co2, s3, [d, null], 0);
+  d.world.apply(cellPacket([[4, 0, 0, 50]]));
+  assert.deepStrictEqual(L.findGhosts(co2, s3, [d, null], 1500), []);
+});
+
+test("cellsGone lists eaten and removed ids", () => {
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  const p = Uint8Array.from([16, 1, 0, ...u32(7), ...u32(8), ...u32(0), 2, 0, ...u32(9), ...u32(10)]);
+  assert.deepStrictEqual(L.cellsGone(p), [8, 9, 10]);
+});
+
+test("the version shown in game matches manifest.json", () => {
+  const m = JSON.parse(require("fs").readFileSync(require("path").join(__dirname, "..", "manifest.json"), "utf8"));
+  assert.strictEqual(L.CFG.version, m.version);
+});
