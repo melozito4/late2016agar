@@ -1335,24 +1335,30 @@
     clearLogin();
   }, true);
 
-  // From the 2nd death on, the 2016 stats screen asks for a full-screen ad (requestAds)
-  // and waits for it to end; with no ad code that left the menu stuck. Report it done.
   // In 2016 the UI's images were on agar.io itself. Now they come from the asset host (jsDelivr or the
   // extension) and Miniclip's config servers, and OpenFL reads their pixels (getImageData): without
   // crossOrigin the canvas is tainted and the skins screen stops building. Those hosts all send CORS.
+  // Miniclip's only send it to requests with an Origin header and don't say "Vary: Origin", so a copy
+  // the browser cached from a plain load (today's site, the 2016 core before this) has no CORS header
+  // and the image fails, in the shop and in game: CORS loads get their own URL (?late2016=cors).
   (function () {
     var d = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
     if (!d || !d.set) return;
     var assetOrigin = "";
     try { assetOrigin = new URL(document.baseURI).origin; } catch (e) {}
-    var corsHost = /^https:\/\/(cdn\.jsdelivr\.net|[a-z0-9.-]+\.miniclippt\.com)\//;
+    var miniclip = /^https:\/\/[a-z0-9.-]+\.miniclippt\.com\//, jsdelivr = /^https:\/\/cdn\.jsdelivr\.net\//;
     Object.defineProperty(HTMLImageElement.prototype, "src", {
       configurable: true, enumerable: d.enumerable, get: d.get,
       set: function (v) {
-        if (this.crossOrigin == null && typeof v === "string" && !/^(data|blob):/.test(v)) {
+        if (typeof v === "string" && !/^(data|blob):/.test(v)) {
           var abs = v;
           try { abs = new URL(v, document.baseURI).href; } catch (e) {}
-          if (corsHost.test(abs) || (assetOrigin && assetOrigin !== location.origin && abs.indexOf(assetOrigin + "/") === 0)) this.crossOrigin = "anonymous";
+          if (miniclip.test(abs)) {
+            if (this.crossOrigin == null) this.crossOrigin = "anonymous";
+            if (!/[?&]late2016=cors/.test(abs)) v = abs + (abs.indexOf("?") < 0 ? "?" : "&") + "late2016=cors";
+          } else if (this.crossOrigin == null && (jsdelivr.test(abs) || (assetOrigin && assetOrigin !== location.origin && abs.indexOf(assetOrigin + "/") === 0))) {
+            this.crossOrigin = "anonymous";
+          }
         }
         return d.set.call(this, v);
       }
@@ -1362,6 +1368,8 @@
   // TapResearch's survey SDK isn't loaded (master.js's TRModule calls it when a user logs in)
   if (!window.TapResearch) window.TapResearch = { init: function () {}, showSurvey: function () {}, hasSurvey: function () { return false; } };
 
+  // From the 2nd death on, the 2016 stats screen asks for a full-screen ad (requestAds)
+  // and waits for it to end; with no ad code that left the menu stuck. Report it done.
   window.requestAds = function () {
     setTimeout(function () { try { window.MC.notifyFullscreenAdFinished(); } catch (e) {} }, 0);
   };
@@ -1387,13 +1395,14 @@
     }
   }, true);
 
-  // ---- the 2016 shop/coins/boosts need Miniclip's 2016 backend: hide them instead of a
-  // panel stuck on "Connecting". Skins still work in game (equipped skin comes from the account).
+  // ---- guests: the shop/coins panels need an account, hide them instead of a panel stuck on "Connecting".
+  // The 300x250 ad panel under the menu shows what 2016 showed with an adblocker (blocker.png, "a personal
+  // appeal from An Unnamed Cell"): there are no ads here. The 728x90 bottom banner was only an ad.
   (function () {
     var css = document.createElement("style");
-    // (the 2016 ad slots stay empty too)
     css.textContent = "html:not(.late-account) .agario-panel-freecoins,html:not(.late-account) .agario-shop-panel," +
-      "html:not(.late-account) .agario-wallet-container,#advertisement,#adsBottom{display:none!important}" +
+      "html:not(.late-account) .agario-wallet-container,#adsBottom{display:none!important}" +
+      "#adbg{background:url(blocker.png) no-repeat center!important}#adbg>div{display:none!important}" +
       // today's XP numbers (e.g. 328366/500000) don't fit the 2016 bar at its font size
       ".agario-exp-bar .progress-bar-text{font-size:11px;letter-spacing:-.2px;white-space:nowrap}";
     (document.head || document.documentElement).appendChild(css);
