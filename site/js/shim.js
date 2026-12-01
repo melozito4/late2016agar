@@ -2597,10 +2597,11 @@
           var cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, r = (bx1 - bx0) / 2;
           for (var i = 0; i < targets.length; i++) {
             var tg = targets[i];
-            var d = Math.abs(cx - tg.x) + Math.abs(cy - tg.y);
+            // the core draws a cell between its previous and its latest position (it interpolates)
+            var d = segDist(cx, cy, tg.px, tg.py, tg.x, tg.y);
             if (DEBUG && (!tg.near || d < tg.near[0])) tg.near = [Math.round(d), Math.round(r), npts / 2];
             if (r < tg.r * 0.5 - 2 || r > tg.r * 1.6 + 4) continue;
-            if (d > Math.max(tg.r, 60) || (tg.best && d >= tg.best.d)) continue;
+            if (d > Math.max(tg.r * 0.6, 30) || (tg.best && d >= tg.best.d)) continue;
             tg.best = { d: d, m: ctx.getTransform(), p: pts.slice(0, npts), w: Math.max(5, tg.r * 0.05) };
           }
         }
@@ -2609,11 +2610,20 @@
       ctx.__ring = { bp: bp, mt: mt, lt: lt };
       return ctx;
     }
+    function segDist(x, y, ax, ay, bx, by) {
+      var dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? ((x - ax) * dx + (y - ay) * dy) / l : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      var ex = ax + t * dx - x, ey = ay + t * dy - y;
+      return Math.sqrt(ex * ex + ey * ey);
+    }
     function ringTargets() {
       var s = state.socket, box = s && s.boxes && s.boxes[1] && s.boxes[s.active];
       if (!box) return null;
       var out = [];
-      box.own().forEach(function (id) { var c = box.world.cells[id]; if (c) out.push({ x: c.x, y: c.y, r: c.size, best: null }); });
+      box.own().forEach(function (id) {
+        var c = box.world.cells[id];
+        if (c) out.push({ x: c.x, y: c.y, px: c.px === undefined ? c.x : c.px, py: c.py === undefined ? c.y : c.py, r: c.size, best: null });
+      });
       return out.length ? out : null;
     }
     function drawRings(ctx, list) {
