@@ -1695,6 +1695,43 @@
       coreLoop = cb;
       return true;
     }
+    // Back buffer: drawing on the visible canvas makes Chrome ship the frame to the GPU at the end of
+    // every task (~0.7 ms a frame on a 2560x1440 canvas, more than the core's own 0.5 ms). The core
+    // draws into a canvas that isn't on screen instead (every frame starts with a full clear, so
+    // Chrome drops the frames nobody sees), and the latest one is copied to the visible canvas once
+    // per screen refresh. Sizes follow the visible canvas (the 2016 UI sets them for the quality).
+    var front = null, frontCtx = null, back = null;
+    var getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type) {
+      if (type === "2d" && this.id === "canvas" && !back && String(new Error().stack || "").indexOf("agario.core") >= 0) {
+        front = this;
+        frontCtx = getContext.call(front, "2d");
+        back = document.createElement("canvas");
+        syncBack();
+        return getContext.apply(back, arguments);
+      }
+      return getContext.apply(this, arguments);
+    };
+    function syncBack() {
+      if (back.width !== front.width) back.width = front.width;
+      if (back.height !== front.height) back.height = front.height;
+    }
+    var dirty = false;
+    function present() {
+      if (!back || !dirty) return;
+      dirty = false;
+      if (back.width !== front.width || back.height !== front.height) return; // resized: next frame
+      frontCtx.clearRect(0, 0, front.width, front.height);
+      frontCtx.drawImage(back, 0, 0);
+    }
+    function frame(cb, t) {
+      if (back) syncBack();
+      fps.frames++;
+      cb(t);
+      dirty = true;
+    }
+    (function presentLoop() { present(); rAF(presentLoop); })();
+
     var chan = new MessageChannel();
     chan.port1.onmessage = function () {
       var cb = pending;
@@ -1703,12 +1740,12 @@
       if (fps.cap < UNCAPPED && now < next) { chan.port2.postMessage(0); return; } // not due yet
       pending = null;
       if (fps.cap < UNCAPPED) next = Math.max(next + 1000 / fps.cap, now - 1000 / fps.cap);
-      fps.frames++;
-      cb(now);
+      frame(cb, now);
     };
     window.requestAnimationFrame = function (cb) {
       if (typeof cb !== "function" || !isCoreLoop(cb)) return rAF(cb);
-      if (!fps.cap || document.hidden) return rAF(function (t) { fps.frames++; cb(t); });
+      // vsync: the frame is drawn and shown in the same refresh
+      if (!fps.cap || document.hidden) return rAF(function (t) { frame(cb, t); present(); });
       pending = cb;
       chan.port2.postMessage(0);
       return 0;
