@@ -15,7 +15,7 @@ userscript or a Chrome extension (Manifest V3).
   account's equipped skin, XP and stats. Stays logged in across reloads.
 - Skins: every skin from today's shop, custom skins and the free name skins (e.g. `poland`).
 - Your own name on your cell (today's server doesn't send it; the client used to draw it), and in
-  red on the leaderboard.
+  red on the leaderboard (also when the server marks you only by your player id).
 - The original 2016 shop (Miniclip's UI, `mc/agario.js`), logged in, fed with today's account and
   config: coins, Free Coins (hourly, with timer), Skins (Premium, Events, Veteran, Free and Owned tabs
   with today's skins and coin prices; Events groups today's seasonal tabs; Owned to equip), XP and
@@ -26,6 +26,11 @@ userscript or a Chrome extension (Manifest V3).
 - Keybinds (settings, click a button and press a key): Macro W (feeds while held, ~40 a second,
   default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
   (40 ms) apart so every split lands.
+- Multibox (settings: "Multibox" and the second cell's account: guest, Facebook or Google, not the
+  same as the first cell's): a second cell on a second connection to the same server and party. Tab
+  ("Switch cell") switches which one you play and see; the other one stays still. When the cell you
+  play dies and the other lives, the view switches to it and the dead one respawns; the menu comes
+  up only when both are dead. Play spawns both.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
   smoother edges and text). The default is Retina (the screen's own resolution).
@@ -39,7 +44,8 @@ userscript or a Chrome extension (Manifest V3).
 
 ## Known limits
 
-- Animated skins (spine) are drawn as a plain cell: the 2016 core can't animate them.
+- Animated skins (spine) are drawn as a plain cell in the colour the server sends: the 2016 core can't
+  animate them.
 - Buying skins and boosts with coins goes through the original shop, but hasn't been tried against
   today's server yet. Coins for real money are off (the coins screen is empty): the 2016 payment flow
   can't be checked against today's backend.
