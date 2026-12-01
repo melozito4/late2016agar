@@ -1326,7 +1326,11 @@
   }
 
   api.spineStill = spineStill;
+  // the colour each skin string was registered with: the core draws a skinned cell's border in it
+  // (not in the cell's colour), which the pink ring has to know (see ringTargets)
+  var skinColors = api.skinColors = {};
   function coreRegister(name, regName, url, flags, color) {
+    if (regName && typeof color === "number" && color > 0) skinColors[regName] = color;
     if (!window.core || !window.core.registerSkin) return false;
     try { window.core.registerSkin(name, regName, url, flags, color); return true; } catch (e) { console.warn("[late2016] registerSkin", e); return false; }
   }
@@ -1669,6 +1673,7 @@
       if (!core.registerSkin || core.registerSkin.__late) return;
       var reg = core.registerSkin;
       core.registerSkin = function (name, regName, url, flags, color) {
+        if (regName && typeof color === "number" && color > 0) skinColors[regName] = color;
         if (typeof url === "string" && url.indexOf(CONFIG_BASE) === 0) {
           if (/uses_spine/.test(url)) return; // animated skin: no still image to draw
           var file = url.slice(url.lastIndexOf("/") + 1), plain = file.replace(/_hi(\.[A-Za-z0-9]+)$/, "$1");
@@ -3598,11 +3603,13 @@
       ctx.save = function () { fills = 0; return sv.call(ctx); };
       ctx.beginPath = function () { mx0 = null; arcR = -1; return bp.call(ctx); };
       // a cell's polygon starts on its edge: the first point is all that's needed
-      ctx.moveTo = function (x, y) { if (targets && mx0 === null) { mx0 = x; my0 = y; } return mt.call(ctx, x, y); };
+      ctx.moveTo = function (x, y) { if ((targets || api.ringProbe) && mx0 === null) { mx0 = x; my0 = y; } return mt.call(ctx, x, y); };
       // zoomed out, the core draws cells as circles (outer r+5, inner r-5) instead of polygons
-      ctx.arc = function (x, y, r) { if (targets && arcR < 0) { arcX = x; arcY = y; arcR = r; } return ar.apply(ctx, arguments); };
+      ctx.arc = function (x, y, r) { if ((targets || api.ringProbe) && arcR < 0) { arcX = x; arcY = y; arcR = r; } return ar.apply(ctx, arguments); };
       ctx.fill = function () {
         // the first fill after a save() is a cell's border (its outer polygon or circle)
+        // debugging: api.ringProbe(x, y, r, style) sees the border of every cell drawn (first point or circle)
+        if (fills === 0 && api.ringProbe && (mx0 !== null || arcR >= 0)) { try { api.ringProbe(mx0 !== null ? mx0 : arcX, mx0 !== null ? my0 : arcY, mx0 !== null ? -1 : arcR, ctx.fillStyle); } catch (e) {} }
         if (fills++ === 0 && targets && (mx0 !== null || arcR >= 0)) {
           var c = ringCell(ctx.fillStyle);
           if (c) {
@@ -3638,7 +3645,12 @@
           var dx = mx0 - x, dy = my0 - y, d = Math.sqrt(dx * dx + dy * dy);
           if (Math.abs(d - cr) > cr * 0.3 + 12) continue;
         }
-        if (t.dark && api.coreColors !== false && style !== t.dark) continue;
+        if (t.dark && api.coreColors !== false && !t.dark[String(style).toLowerCase()]) {
+          // in place but not in a colour we expected: kept for debugging (api.ringMiss)
+          var rm = api.ringMiss || (api.ringMiss = []);
+          if (rm.length < 20) rm.push({ style: String(style), want: Object.keys(t.dark), r: Math.round(cr) });
+          continue;
+        }
         return { r: cr };
       }
       return null;
@@ -3659,8 +3671,19 @@
       cells = cells.filter(function (c) { return mine[c.id]; });
       // the colour the core got for the cell: from whichever connection showed it first (public
       // servers colour our cells differently on each connection), else this connection's
+      // with a skin, the core draws the border in the skin's colour (as registered; darkened or not)
       var crgb = s.coreRgb || {};
-      cells.forEach(function (c) { var w = box.world.cells[c.id]; c.dark = darker(crgb[c.id] || (w && w.rgb)); });
+      cells.forEach(function (c) {
+        var w = box.world.cells[c.id], ok = {};
+        var d = darker(crgb[c.id] || (w && w.rgb)); if (d) ok[d] = 1;
+        var sk = w && w.skin && w.skin.length ? latin1(w.skin) : null, sc = sk ? skinColors[sk] : undefined;
+        if (sc !== undefined) {
+          var rgb = [(sc >> 16) & 255, (sc >> 8) & 255, sc & 255];
+          ok[darker(rgb)] = 1; ok[darker([rgb[0] / 0.9, rgb[1] / 0.9, rgb[2] / 0.9].map(function (v) { return Math.min(255, Math.ceil(v)); }))] = 1;
+          ok["#" + ("00000" + sc.toString(16)).slice(-6)] = 1;
+        }
+        c.dark = Object.keys(ok).length ? ok : null;
+      });
       return cells.length ? { cells: cells, F: f32() } : null;
     }
     function u32() { var M = window.Module; return M && M.HEAPU8 ? (M.__u32 && M.__u32.buffer === M.HEAPU8.buffer ? M.__u32 : (M.__u32 = new Uint32Array(M.HEAPU8.buffer))) : null; }
