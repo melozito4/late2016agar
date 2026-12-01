@@ -628,3 +628,22 @@ test("animated skins: stage 1 comes from their idle animation's spine .png", () 
   assert.strictEqual(e.color, 0x036200);
   assert.strictEqual(book.byProduct.skin_banana.spinePng, null);
 });
+
+test("fitFrames: finds a mirrored connection's frame from the food both see", () => {
+  let s = 7; const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const world = []; for (let i = 0; i < 400; i++) world.push({ x: Math.round(rnd() * 5000 - 2500), y: Math.round(rnd() * 3000 - 1500), size: 10 + Math.floor(rnd() * 4) });
+  // common frame = world; the other connection: X and Y flipped, shifted (and sees 300 of them, plus 50 others)
+  const xf = { a: -1, b: 0, c: 0, d: -1, tx: -4425, ty: -1750 };
+  const raw = world.slice(0, 300).map((p) => { const q = L.xfInv(xf, p.x, p.y); return { x: Math.round(q[0]), y: Math.round(q[1]), size: p.size }; });
+  for (let i = 0; i < 50; i++) raw.push({ x: Math.round(rnd() * 9000), y: Math.round(rnd() * 9000), size: 11 });
+  const got = L.fitFrames(world.slice(100), raw, 20);
+  assert.ok(got, "found");
+  assert.deepStrictEqual([got.a, got.b, got.c, got.d], [-1, 0, 0, -1]);
+  assert.ok(Math.abs(got.tx - xf.tx) <= 2 && Math.abs(got.ty - xf.ty) <= 2, JSON.stringify(got));
+  // a translator with that frame: cells, camera and mouse
+  const t = new L.Translator("x/y"); t.normalize = true; t.calibrate = true; t.setXf(got);
+  const p = L.xfPt(got, 100, 200), back = L.xfInv(got, p[0], p[1]);
+  assert.deepStrictEqual(back.map(Math.round), [100, 200]);
+  // nothing in common: no frame
+  assert.strictEqual(L.fitFrames(world.slice(0, 100), raw.slice(200), 20), null);
+});

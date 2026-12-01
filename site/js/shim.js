@@ -128,6 +128,14 @@
     // connections to one server (multibox) share one frame. Cells before the border are dropped.
     this.normalize = false;
     this.off = null;         // { x, y }: map centre in this connection's coordinates
+    // From this connection's frame to the common one (see xfPt). In parties the server only shifts
+    // the map, so it comes from the border (centred). On public servers (FFA, Teams, Experimental)
+    // it also mirrors it, per connection: a connection with calibrate set waits (its packets go
+    // out in its own frame, xf null) until its frame is found by comparing what it sees with what
+    // connections already in the common frame see (fitFrames), then setXf.
+    this.xf = null;
+    this.calibrate = false;
+    this.camRaw = null; this.viewRaw = null;
     this.stats = { in: {}, out: {}, dropIn: {}, dropOut: {} };
   }
 
@@ -149,6 +157,101 @@
     }
     return u8;
   }
+
+  // A connection's frame -> the common one: X = a*x + b*y + tx, Y = c*x + d*y + ty, with [a b; c d]
+  // one of the 8 flips / quarter turns (today's public servers mirror the map per connection: seen
+  // X and Y flipped, or only Y) and (tx, ty) the shift.
+  function xfPt(xf, x, y) { return [xf.a * x + xf.b * y + xf.tx, xf.c * x + xf.d * y + xf.ty]; }
+  function xfInv(xf, X, Y) { var x = X - xf.tx, y = Y - xf.ty; return [xf.a * x + xf.c * y, xf.b * x + xf.d * y]; }
+  function xfRect(xf, r) {
+    var p = xfPt(xf, r[0], r[1]), q = xfPt(xf, r[2], r[3]);
+    return [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
+  }
+  // the x/y of every cell in a 2016-format cell update into the common frame (in place)
+  function xfCells(u8, xf) {
+    var r = new Reader(u8, 1), dv = r.v;
+    var eat = r.u16();
+    r.p += eat * 8;
+    while (r.left() >= 4) {
+      var id = r.u32(); if (!id) break;
+      var q = xfPt(xf, dv.getInt32(r.p, true), dv.getInt32(r.p + 4, true));
+      dv.setInt32(r.p, Math.round(q[0]), true);
+      dv.setInt32(r.p + 4, Math.round(q[1]), true);
+      r.p += 10;
+      var fl = r.u8();
+      if (fl & 0x80) r.p++;
+      if (fl & 0x02) r.p += 3;
+      if (fl & 0x04) r.strBytes();
+      if (fl & 0x08) r.strBytes();
+    }
+    return u8;
+  }
+  // a core packet from a connection's own frame into the common one, in place (16 cells,
+  // 17 camera, 64 border); others are left alone
+  function xfPacket(u8, xf) {
+    var op = u8[0], dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    if (op === 16) xfCells(u8, xf);
+    else if (op === 17 && u8.length >= 9) {
+      var c = xfPt(xf, dv.getFloat32(1, true), dv.getFloat32(5, true));
+      dv.setFloat32(1, c[0], true); dv.setFloat32(5, c[1], true);
+    } else if (op === 64 && u8.length >= 33) {
+      var r = xfRect(xf, [dv.getFloat64(1, true), dv.getFloat64(9, true), dv.getFloat64(17, true), dv.getFloat64(25, true)]);
+      dv.setFloat64(1, r[0], true); dv.setFloat64(9, r[1], true); dv.setFloat64(17, r[2], true); dv.setFloat64(25, r[3], true);
+    }
+    return u8;
+  }
+  // The frame of a connection from what it sees: food (it doesn't move) seen by it, in its own
+  // frame (raw), and by connections in the common frame (known), [{x, y, size}]. For each of the 8
+  // orientations, the shifts that bring food of the same size together are counted (25-unit
+  // bins): the right orientation puts hundreds in one bin, the others a handful. Taken when the
+  // best has at least min matches and three times the next orientation's; the shift is then the
+  // mean of those pairs. Returns an xf or null.
+  var XF_MATS = [[1, 0, 0, 1], [-1, 0, 0, 1], [1, 0, 0, -1], [-1, 0, 0, -1], [0, 1, 1, 0], [0, -1, 1, 0], [0, 1, -1, 0], [0, -1, -1, 0]];
+  function fitFrames(known, raw, min) {
+    var bySize = {}, i, k;
+    for (i = 0; i < known.length; i++) (bySize[known[i].size] || (bySize[known[i].size] = [])).push(known[i]);
+    var best = null, second = 0;
+    for (var mi = 0; mi < XF_MATS.length; mi++) {
+      var m = XF_MATS[mi], hist = new Map(), top = 0, topX = 0, topY = 0;
+      for (i = 0; i < raw.length; i++) {
+        var p = raw[i], px = m[0] * p.x + m[1] * p.y, py = m[2] * p.x + m[3] * p.y;
+        for (var ds = -1; ds <= 1; ds++) {
+          var list = bySize[p.size + ds]; if (!list) continue;
+          for (k = 0; k < list.length; k++) {
+            var kx = Math.round((list[k].x - px) / 25), ky = Math.round((list[k].y - py) / 25), key = kx * 65536 + ky;
+            var n = (hist.get(key) || 0) + 1; hist.set(key, n);
+            if (n > top) { top = n; topX = kx; topY = ky; }
+          }
+        }
+      }
+      if (!best || top > best.n) { if (best) second = Math.max(second, best.n); best = { mi: mi, n: top, bx: topX, by: topY }; }
+      else second = Math.max(second, top);
+    }
+    if (!best || best.n < (min || 20) || best.n < second * 3) return null;
+    // the shift: mean of the pairs in the winning bin
+    var bm = XF_MATS[best.mi], bx = best.bx, by = best.by;
+    var sx = 0, sy = 0, cnt = 0;
+    for (i = 0; i < raw.length; i++) {
+      var q = raw[i], qx = bm[0] * q.x + bm[1] * q.y, qy = bm[2] * q.x + bm[3] * q.y;
+      for (var d2 = -1; d2 <= 1; d2++) {
+        var l2 = bySize[q.size + d2]; if (!l2) continue;
+        for (k = 0; k < l2.length; k++) {
+          var dx = l2[k].x - qx, dy = l2[k].y - qy;
+          if (Math.abs(dx - bx * 25) <= 25 && Math.abs(dy - by * 25) <= 25) { sx += dx; sy += dy; cnt++; }
+        }
+      }
+    }
+    if (!cnt) return null;
+    return { a: bm[0], b: bm[1], c: bm[2], d: bm[3], tx: Math.round(sx / cnt), ty: Math.round(sy / cnt), n: best.n, next: second };
+  }
+
+  Translator.prototype.setXf = function (xf) {
+    this.xf = xf;
+    if (this.camRaw) this.cam = xfPt(xf, this.camRaw[0], this.camRaw[1]);
+    if (this.viewRaw) this.view = xfRect(xf, this.viewRaw);
+  };
+  // the map in the common frame (null until known)
+  Translator.prototype.normBorder = function () { return this.border && this.xf ? xfRect(this.xf, this.border) : null; };
 
   Translator.handshake = function () {
     var a = new Uint8Array(5); a[0] = 254; new DataView(a.buffer).setUint32(1, CFG.protocolVersion, true);
@@ -189,10 +292,11 @@
       case 16: { // mouse: 10 i32 x i32 y u32 key
         if (u8.length < 13) return res;
         u8 = new Uint8Array(u8.subarray(0, 13)); // key filled in by _encrypt
-        if (this.normalize && this.off) {
+        if (this.normalize && this.xf) { // back to this connection's frame
           var mv = new DataView(u8.buffer);
-          mv.setInt32(1, mv.getInt32(1, true) + this.off.x, true);
-          mv.setInt32(5, mv.getInt32(5, true) + this.off.y, true);
+          var rp = xfInv(this.xf, mv.getInt32(1, true), mv.getInt32(5, true));
+          mv.setInt32(1, Math.round(rp[0]), true);
+          mv.setInt32(5, Math.round(rp[1]), true);
         }
         break;
       }
@@ -257,9 +361,9 @@
         return;
       }
       case 16: {
-        if (this.normalize && !this.off) { this._count(this.stats.dropIn, "16noborder"); return; }
+        if (this.normalize && !this.xf && !this.calibrate) { this._count(this.stats.dropIn, "16noborder"); return; }
         var cu = this._cells(u8);
-        if (this.normalize) shiftCells(cu, -this.off.x, -this.off.y);
+        if (this.normalize && this.xf) xfCells(cu, this.xf);
         res.toCore.push(cu);
         return;
       }
@@ -275,15 +379,16 @@
         return;
       case 17: { // camera (spectating): f32 x, f32 y, f32 zoom
         var cam = new Uint8Array(u8);
-        if (this.normalize) {
-          if (!this.off) return;
-          if (cam.length >= 9) {
-            var cv = new DataView(cam.buffer);
-            cv.setFloat32(1, cv.getFloat32(1, true) - this.off.x, true);
-            cv.setFloat32(5, cv.getFloat32(5, true) - this.off.y, true);
-          }
+        if (this.normalize && !this.xf && !this.calibrate) return;
+        if (cam.length >= 9) {
+          var cd = new DataView(cam.buffer);
+          this.camRaw = [cd.getFloat32(1, true), cd.getFloat32(5, true)]; this.camAt = Date.now();
+          if (this.normalize && this.xf) {
+            var cp = xfPt(this.xf, this.camRaw[0], this.camRaw[1]);
+            cd.setFloat32(1, cp[0], true); cd.setFloat32(5, cp[1], true);
+            this.cam = cp;
+          } else this.cam = this.normalize ? null : this.camRaw.slice();
         }
-        if (cam.length >= 9) { var cd = new DataView(cam.buffer); this.cam = [cd.getFloat32(1, true), cd.getFloat32(5, true)]; this.camAt = Date.now(); }
         res.toCore.push(cam);
         return;
       }
@@ -298,19 +403,16 @@
         if (!isBorder) {
           // while playing: the part of the map this connection is sent (in our frame); the full
           // map mode leaves those cells to this connection
-          var vo = this.normalize && this.off ? this.off : { x: 0, y: 0 };
-          this.view = [b[0] - vo.x, b[1] - vo.y, b[2] - vo.x, b[3] - vo.y]; this.viewAt = Date.now();
+          this.viewRaw = b; this.viewAt = Date.now();
+          this.view = !this.normalize ? b.slice() : this.xf ? xfRect(this.xf, b) : null;
           this._count(this.stats.dropIn, "64view");
           return;
         }
         this.border = b;
+        this.off = { x: Math.round((b[0] + b[2]) / 2), y: Math.round((b[1] + b[3]) / 2) };
+        if (this.normalize && !this.xf && !this.calibrate) this.xf = { a: 1, b: 0, c: 0, d: 1, tx: -this.off.x, ty: -this.off.y };
         var bo = new Uint8Array(u8.subarray(0, 33));
-        if (this.normalize) {
-          this.off = { x: Math.round((b[0] + b[2]) / 2), y: Math.round((b[1] + b[3]) / 2) };
-          var bv = new DataView(bo.buffer);
-          bv.setFloat64(1, b[0] - this.off.x, true); bv.setFloat64(9, b[1] - this.off.y, true);
-          bv.setFloat64(17, b[2] - this.off.x, true); bv.setFloat64(25, b[3] - this.off.y, true);
-        }
+        if (this.normalize && this.xf) xfPacket(bo, this.xf);
         res.toCore.push(bo);
         return;
       }
@@ -987,7 +1089,8 @@
   var api = {
     CFG: CFG, murmur2: murmur2, rotateKey: rotateKey, xorInPlace: xorInPlace, lz4Block: lz4Block,
     Translator: Translator, findServerBody: findServerBody, bouncerBody: bouncerBody, splitRegionMode: splitRegionMode,
-    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells, aliasIds: aliasIds,
+    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells,
+    xfPt: xfPt, xfInv: xfInv, xfRect: xfRect, xfCells: xfCells, xfPacket: xfPacket, fitFrames: fitFrames, aliasIds: aliasIds,
     dedupeBoxes: dedupeBoxes, tickDistance: tickDistance, findGhosts: findGhosts, cellsGone: cellsGone,
     cellUpdates: cellUpdates, stuckOwn: stuckOwn
   };
@@ -2138,6 +2241,11 @@
       self._fire("open", { type: "open" });
       multibox.attach(self);
       fullmap.start(self);
+      if (state.mode !== ":party" && (multibox.active() || fullmap.active())) {
+        // the others find their frame from what this one sees: the top player, like them, until Play
+        self._holdUntil = Date.now() + 4500;
+        self._sendTo(b0, new Uint8Array([1]));
+      }
     };
     b0.ws.onerror = function () { self._fire("error", { type: "error" }); };
     b0.ws.onclose = function (e) {
@@ -2160,6 +2268,8 @@
     // leaderboard: the other cell's player is us too (red)
     t.lbOther = function (pid) { var ob = self.boxes[1 - idx]; return !!(ob && ob.t.playerId && ob.t.playerId === pid); };
     t.normalize = true; // both connections in one frame (see Translator.normalize)
+    // public servers mirror the map per connection: the second one waits for its frame
+    if (idx !== 0 && state.mode !== ":party") { t.calibrate = true; box.cal = new World(); }
     t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
     t.onCell = onCell;
     t.onApp = onApp;
@@ -2168,12 +2278,26 @@
     log("connect" + (idx ? " (cell 2)" : ""), full);
     var ws = box.ws = new RealWS(full);
     ws.binaryType = "arraybuffer";
+    // its frame found: what it saw so far, in the common frame, goes through as if just received
+    box.calibrated = function (xf) {
+      var w0 = box.cal;
+      if (!w0) return;
+      box.cal = null;
+      t.setXf(xf);
+      w0.snapshot(t.ownIds).forEach(function (p) { handle(xfPacket(p, xf)); });
+    };
     ws.onmessage = function (e) {
       var out;
       try { out = t.fromServer(e.data); } catch (err) { console.warn("[late2016] rx error", err); return; }
       for (var i = 0; i < out.toServer.length; i++) ws.send(out.toServer[i]);
       for (var j = 0; j < out.toCore.length; j++) {
-        var b = out.toCore[j], op = b[0];
+        if (box.cal) { box.cal.apply(out.toCore[j]); continue; } // in its own frame: kept for later
+        handle(out.toCore[j]);
+      }
+    };
+    function handle(b) {
+      {
+        var op = b[0];
         var ob = self.boxes[1 - idx];
         if (op === 16 || op === 32 || op === 18) aliasIds(b, box.ids, ob ? ob.world : null);
         world.apply(b);
@@ -2231,7 +2355,7 @@
           box.wasAlive = alive;
         }
       }
-    };
+    }
     this.boxes[idx] = box;
     return box;
   };
@@ -2294,6 +2418,9 @@
       }
     });
     for (var p in hg) if (!seen[p]) delete hg[p];
+  };
+  LateSocket.prototype._framesPending = function () {
+    return !!(this.boxes[1] && this.boxes[1].cal) || fullmap.pending().length > 0;
   };
   // straight to the core, without the bookkeeping of our own cells (full map: other players' cells)
   LateSocket.prototype._toCoreRaw = function (b) {
@@ -2387,6 +2514,12 @@
     if (this.readyState !== 1) return;
     var u8 = data instanceof ArrayBuffer ? new Uint8Array(data)
       : new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
+    if (u8[0] === 0 && this._holdUntil && Date.now() < this._holdUntil && this._framesPending()) {
+      // Play right after connecting on a public server: a moment more for the frames (up to 4.5 s)
+      var self = this, again = new Uint8Array(u8);
+      setTimeout(function () { self.send(again); }, 100);
+      return;
+    }
     if (u8[0] === 0) multibox.onSpawn(this, u8); // Play: cell 1 (cell 2 spawns with Tab)
     var box = this.boxes[this.active];
     if (u8[0] === 16 && box && u8.length >= 13) box.lastMouse = new Uint8Array(u8.subarray(0, 13));
@@ -2422,10 +2555,9 @@
     var spawnPacket = null, token2 = null, user2 = null, kicked2 = false, refused2 = null, indicator = null;
 
     function save() { try { localStorage.setItem(MB_KEY, JSON.stringify(cfg)); } catch (e) {} }
-    // only in a party: in the public modes (FFA, Teams, Experimental) multibox stays off, whatever
-    // the setting says (no second connection, Tab is Tab)
-    function inParty() { return state.mode === ":party" && !!state.partyToken; }
-    function active() { return cfg.on && inParty(); }
+    // every mode: on public servers (FFA, Teams, Experimental) the second connection's map is
+    // mirrored, and it joins in once its frame is found (see fitFrames, calibration below)
+    function active() { return cfg.on; }
     function sock() { var s = state.socket; return s && s.readyState === 1 ? s : null; }
     function alive(box) { return !!(box && box.t.ownIds.length); }
 
@@ -2496,6 +2628,7 @@
     function attach(s) {
       if (!active() || s.boxes[1] || s.readyState !== 1) return;
       var box = s._box(1, null, function (t, res) {
+        if (t.calibrate) t.fromCore(new Uint8Array([1])).toServer.forEach(function (p) { res.toServer.push(p); });
         if (token2 && !kicked2 && !refused2) { res.toServer.push(t.sendApp(Account.loginRequest(cfg.account, token2))); log("cell 2 login sent (" + cfg.account + ")"); }
       });
       box.t.onApp = onApp2(box);
@@ -2533,6 +2666,7 @@
       var s = sock(); if (!s || !active()) return;
       var other = s.boxes[1 - s.active];
       if (!other) return;
+      if (other.cal) { log("multibox: cell 2 is still finding its frame"); return; }
       if (!alive(other)) {
         if (!spawnPacket || !alive(s.boxes[s.active])) return; // nothing to play with yet
         s._sendTo(other, spawnPacket);
@@ -2767,13 +2901,11 @@
     var COLS = 3, ROWS = 6, SID0 = 0xF0000000;
     var specs = [], sock = null, nextSid = SID0, sweepTimer = null;
 
-    function inParty() { return state.mode === ":party" && !!state.partyToken; }
-    function active() { return cfg.on && inParty(); }
+    function active() { return cfg.on; }
     // the map in our frame (normalized), from the first connection
     function mapRect(s) {
       var t = s && s.boxes[0] && s.boxes[0].t;
-      if (!t || !t.border || !t.off) return null;
-      return [t.border[0] - t.off.x, t.border[1] - t.off.y, t.border[2] - t.off.x, t.border[3] - t.off.y];
+      return t ? t.normBorder() : null;
     }
     function tileRect(R, k) {
       var w = (R[2] - R[0]) / COLS, h = (R[3] - R[1]) / ROWS, c = k % COLS, r = Math.floor(k / COLS);
@@ -2860,8 +2992,9 @@
     function open(k, s) {
       if (!active() || sock !== s || state.socket !== s || s.readyState !== 1) return;
       var ep = state.endpoint, t = new Translator(ep), w = new World();
-      var sp = { k: k, t: t, w: w, ws: null, sids: {}, shown: {}, timer: null };
+      var sp = { k: k, t: t, w: w, ws: null, sids: {}, shown: {}, timer: null, cal: null };
       t.normalize = true;
+      if (state.mode !== ":party") { t.calibrate = true; sp.cal = new World(); } // mirrored: frame first
       t.onCell = onCell; // their skins get registered too
       t.onApp = function (payload) { // account pings: answered, or the server drops the connection
         Account.openEnvelope(payload, inflate).then(function (req) {
@@ -2871,15 +3004,32 @@
           }
         }).catch(function () {});
       };
-      t.onReady = function () {
-        // spectate, then free roam (the 2016 Q), then park over its part of the map
-        setTimeout(function () { send(sp, new Uint8Array([1])); }, 300);
-        setTimeout(function () { send(sp, new Uint8Array([18])); }, 1300);
+      // free roam (the 2016 Q), then park over its part of the map (the mouse in the common frame:
+      // the translator turns it into this connection's)
+      function park() {
+        setTimeout(function () { send(sp, new Uint8Array([18])); }, 1000);
         sp.timer = setInterval(function () {
           var R = mapRect(sock); if (!R) return;
           var tr = tileRect(R, k);
           send(sp, mouseTo((tr[0] + tr[2]) / 2, (tr[1] + tr[3]) / 2));
         }, 250);
+      }
+      // spectate (the top player, like the others: that's where frames are found), then park
+      t.onReady = function () {
+        setTimeout(function () { send(sp, new Uint8Array([1])); }, 300);
+        if (!sp.cal) park();
+      };
+      sp.calibrated = function (xf) {
+        var w0 = sp.cal;
+        if (!w0) return;
+        sp.cal = null;
+        t.setXf(xf);
+        w0.snapshot([]).forEach(function (p) {
+          xfPacket(p, xf);
+          w.apply(p);
+          if (p[0] === 16) { var up = cellUpdates(p); push(sp, up.cells.map(function (c) { return c.id; }), up.gone); }
+        });
+        park();
       };
       var ws = sp.ws = new RealWS("wss://" + ep + "?party_id=" + encodeURIComponent(state.partyToken));
       ws.binaryType = "arraybuffer";
@@ -2890,6 +3040,7 @@
         for (var i = 0; i < out.toServer.length; i++) ws.send(out.toServer[i]);
         for (var j = 0; j < out.toCore.length; j++) {
           var b = out.toCore[j];
+          if (sp.cal) { sp.cal.apply(b); continue; } // its own frame: kept until it's found
           if (b[0] === 18) { removeAll(sp); sp.sids = {}; }
           if (b[0] === 17 && b.length >= 13) { var cv = new DataView(b.buffer, b.byteOffset); sp.cam = [cv.getFloat32(1, true), cv.getFloat32(5, true)]; }
           w.apply(b);
@@ -2940,12 +3091,48 @@
     }
     return { cfg: cfg, active: active, start: start, stop: stop, set: set, onCoreReset: onCoreReset,
       count: function () { return specs.filter(Boolean).length; }, COLS: COLS, ROWS: ROWS,
+      pending: function () { return specs.filter(function (sp) { return sp && sp.cal; }); },
+      framedWorlds: function () { return specs.filter(function (sp) { return sp && !sp.cal; }).map(function (sp) { return sp.w; }); },
       // tests / late_debug: what each spectator is sent and where it should be
       debug: function () {
         var R = mapRect(sock);
         return specs.map(function (sp) { return sp && { k: sp.k, cam: sp.cam, view: sp.t.view, viewAt: sp.t.viewAt, tile: R && tileRect(R, sp.k), cells: Object.keys(sp.w.cells).length, shown: Object.keys(sp.shown).length }; });
       } };
   })();
+
+  // ---- frames on public servers: every 300 ms one connection still waiting for its frame (cell
+  // 2, a spectator) is compared with those already in the common frame (cell 1 always: its frame
+  // is the common one). They all spectate the top player at first, so they see the same food.
+  // Afterwards a spectator still waiting finds it from any parked one it overlaps.
+  function foodOf(worlds, max) {
+    var out = [];
+    worlds.forEach(function (w) {
+      if (!w) return;
+      for (var id in w.cells) { var c = w.cells[id]; if (c.size <= 40 && !(c.flags & 1)) out.push({ x: c.x, y: c.y, size: c.size }); }
+    });
+    if (out.length <= max) return out;
+    var step = out.length / max, pick = [];
+    for (var i = 0; i < max; i++) pick.push(out[Math.floor(i * step)]);
+    return pick;
+  }
+  var calibTurn = 0;
+  setInterval(function () {
+    var s = state.socket;
+    if (!s || s.readyState !== 1 || !s.boxes[0]) return;
+    var pend = [];
+    if (s.boxes[1] && s.boxes[1].cal) pend.push({ w: s.boxes[1].cal, done: s.boxes[1].calibrated, name: "cell 2" });
+    fullmap.pending().forEach(function (sp) { pend.push({ w: sp.cal, done: sp.calibrated, name: "spectator " + (sp.k + 1) }); });
+    if (!pend.length) return;
+    var worlds = [s.boxes[0].world];
+    if (s.boxes[1] && !s.boxes[1].cal) worlds.push(s.boxes[1].world);
+    var known = foodOf(worlds.concat(fullmap.framedWorlds()), 700);
+    var p = pend[calibTurn++ % pend.length], raw = foodOf([p.w], 350);
+    if (known.length < 20 || raw.length < 20) return;
+    var xf = fitFrames(known, raw, 20);
+    if (!xf) return;
+    log("frame found for " + p.name + ": [" + [xf.a, xf.b, xf.c, xf.d].join(",") + "] + (" + xf.tx + ", " + xf.ty + "), " + xf.n + " food matched (next best " + xf.next + ")");
+    p.done(xf);
+  }, 300);
 
   window.WebSocket = function (url, protocols) {
     // Only game sockets dialled after our findServer go through the translator.
@@ -3084,8 +3271,7 @@
     function borderRect() {
       var s = state.socket, t = s && s.boxes[0] && s.boxes[0].t;
       if (!t || !t.border) return null;
-      var o = t.normalize && t.off ? t.off : { x: 0, y: 0 };
-      return [t.border[0] - o.x, t.border[1] - o.y, t.border[2] - o.x, t.border[3] - o.y];
+      return t.normalize ? t.normBorder() : t.border;
     }
     var bx0, by0, bx1, by1;
     var heap = { W: 0, ID: -1, at: 0, tries: 0 };
@@ -3392,7 +3578,7 @@
     opts.appendChild(lab);
     // map border, full map (parties)
     [["lateBorder", "Map border", function () { return api.mapBorder.on; }, function (v) { api.mapBorder.on = v; try { localStorage.setItem("late2016_border", v ? "1" : "0"); } catch (e) {} }],
-     ["lateFullmap", "Full map (party)", function () { return fullmap.cfg.on; }, function (v) { fullmap.set(v); }]].forEach(function (o) {
+     ["lateFullmap", "Full map", function () { return fullmap.cfg.on; }, function (v) { fullmap.set(v); }]].forEach(function (o) {
       var l = document.createElement("label");
       l.innerHTML = '<input type="checkbox" id="' + o[0] + '"><span>' + o[1] + "</span>";
       opts.appendChild(l);
@@ -3440,7 +3626,7 @@
     var mb = document.createElement("div");
     mb.id = "late-multibox";
     mb.style.cssText = "width:100%;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;margin-top:4px;font-size:12px";
-    mb.innerHTML = '<label style="margin:0"><input type="checkbox" id="lateMultibox"> <span>Multibox</span> <span style="opacity:.6">(party only)</span></label>' +
+    mb.innerHTML = '<label style="margin:0"><input type="checkbox" id="lateMultibox"> <span>Multibox</span></label>' +
       '<select id="lateMultiboxAccount" class="form-control input-sm" style="width:auto;height:24px;padding:0 4px;font-size:12px">' +
       '<option value="guest">Cell 2: guest</option><option value="facebook">Cell 2: Facebook</option><option value="google">Cell 2: Google</option></select>' +
       '<button type="button" id="lateMultiboxLogin" class="btn btn-primary btn-xs" style="font-size:11px;padding:1px 6px">Login</button>' +
