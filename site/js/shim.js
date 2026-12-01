@@ -1326,11 +1326,7 @@
   }
 
   api.spineStill = spineStill;
-  // the colour each skin string was registered with: the core draws a skinned cell's border in it
-  // (not in the cell's colour), which the pink ring has to know (see ringTargets)
-  var skinColors = api.skinColors = {};
   function coreRegister(name, regName, url, flags, color) {
-    if (regName && typeof color === "number" && color > 0) skinColors[regName] = color;
     if (!window.core || !window.core.registerSkin) return false;
     try { window.core.registerSkin(name, regName, url, flags, color); return true; } catch (e) { console.warn("[late2016] registerSkin", e); return false; }
   }
@@ -1673,7 +1669,6 @@
       if (!core.registerSkin || core.registerSkin.__late) return;
       var reg = core.registerSkin;
       core.registerSkin = function (name, regName, url, flags, color) {
-        if (regName && typeof color === "number" && color > 0) skinColors[regName] = color;
         if (typeof url === "string" && url.indexOf(CONFIG_BASE) === 0) {
           if (/uses_spine/.test(url)) return; // animated skin: no still image to draw
           var file = url.slice(url.lastIndexOf("/") + 1), plain = file.replace(/_hi(\.[A-Za-z0-9]+)$/, "$1");
@@ -2584,16 +2579,14 @@
       (this.ownEver || (this.ownEver = {}))[oid] = 1; // on the core's own-id list until 20/18
     } else if (op === 18 || op === 20) {
       this.coreOwn = {}; this.ownEver = {}; this.track = {}; this.stuck = {};
-      if (op === 18) { this.dead = {}; this.coreCells = {}; this.coreRgb = {}; fullmap.onCoreReset(); }
+      if (op === 18) { this.dead = {}; this.coreCells = {}; fullmap.onCoreReset(); }
     } else if (op === 16) {
       // what the core holds (any cell), and where our cells were last sent (see stuckOwn)
       var up = cellUpdates(b), cc = this.coreCells || (this.coreCells = {}), tr = this.track || (this.track = {});
-      var crgb = this.coreRgb || (this.coreRgb = {}); // the colour the core draws each cell in (see ringTargets)
       var st = this.stuck || (this.stuck = {}), ever = this.ownEver || {}, now = Date.now(), again = [];
-      up.gone.forEach(function (g) { delete co[g]; delete cc[g]; delete tr[g]; delete crgb[g]; });
+      up.gone.forEach(function (g) { delete co[g]; delete cc[g]; delete tr[g]; });
       up.cells.forEach(function (c) {
         cc[c.id] = 1;
-        if (c.rgb) crgb[c.id] = c.rgb;
         var s = st[c.id];
         if (s) {
           // a stuck piece sent again: out again while it stays where it was, back once it moves
@@ -3554,8 +3547,8 @@
     // border), then the inner one in the cell's colour (and the skin, clipped to it). When the outer
     // polygon of one of the played cells is filled, it's filled pink and its outline thickened in
     // pink: whatever the core draws afterwards (bigger cells, viruses) stays on top, and it moves
-    // with the cell in the same frame. A polygon is one of the played cells when its centre and size
-    // are the ones the core is drawing that cell with: the core keeps each of its own cells (vector
+    // with the cell in the same frame. A polygon is one of the played cells by its shape (see ringCell)
+    // around the centre and size the core is drawing that cell with: the core keeps each of its own cells (vector
     // at world+588) as a struct with the position and size of this frame (f32 at +20, +24, +28) and
     // the cell id. The world and the id's offset are found once in the core's memory from the ids
     // it got in op 32 (its own-id list, world+576, holds exactly those). Off without multibox.
@@ -3573,9 +3566,10 @@
     var bx0, by0, bx1, by1;
     var heap = { W: 0, ID: -1, at: 0, tries: 0 };
     function ringHooks(ctx) {
-      // Only calls the core makes once per cell (or once per frame) are wrapped: lineTo (every point
-      // of every cell: tens of thousands a frame with the full map) goes straight to the canvas.
-      var sv = ctx.save, bp = ctx.beginPath, mt = ctx.moveTo, ar = ctx.arc, fl = ctx.fill, st = ctx.stroke;
+      // lineTo (every point of every cell) only keeps the path's leftmost x while there are cells to
+      // ring (one comparison); the other calls happen once per cell or once per frame.
+      var sv = ctx.save, bp = ctx.beginPath, mt = ctx.moveTo, ar = ctx.arc, fl = ctx.fill, st = ctx.stroke, lt = ctx.lineTo;
+      ctx.lineTo = function (x, y) { if (minX !== null && x < minX) minX = x; return lt.call(ctx, x, y); };
       var sc = ctx.scale, tr = ctx.translate, rs = ctx.restore, rc = ctx.rect;
       ctx.scale = function () { afterScale = true; return sc.apply(ctx, arguments); };
       ctx.translate = function () {
@@ -3601,9 +3595,9 @@
         return r;
       };
       ctx.save = function () { fills = 0; return sv.call(ctx); };
-      ctx.beginPath = function () { mx0 = null; arcR = -1; return bp.call(ctx); };
+      ctx.beginPath = function () { mx0 = null; arcR = -1; minX = null; return bp.call(ctx); };
       // a cell's polygon starts on its edge: the first point is all that's needed
-      ctx.moveTo = function (x, y) { if ((targets || api.ringProbe) && mx0 === null) { mx0 = x; my0 = y; } return mt.call(ctx, x, y); };
+      ctx.moveTo = function (x, y) { if ((targets || api.ringProbe) && mx0 === null) { mx0 = x; my0 = y; minX = targets ? x : null; } return mt.call(ctx, x, y); };
       // zoomed out, the core draws cells as circles (outer r+5, inner r-5) instead of polygons
       ctx.arc = function (x, y, r) { if ((targets || api.ringProbe) && arcR < 0) { arcX = x; arcY = y; arcR = r; } return ar.apply(ctx, arguments); };
       ctx.fill = function () {
@@ -3611,7 +3605,7 @@
         // debugging: api.ringProbe(x, y, r, style) sees the border of every cell drawn (first point or circle)
         if (fills === 0 && api.ringProbe && (mx0 !== null || arcR >= 0)) { try { api.ringProbe(mx0 !== null ? mx0 : arcX, mx0 !== null ? my0 : arcY, mx0 !== null ? -1 : arcR, ctx.fillStyle); } catch (e) {} }
         if (fills++ === 0 && targets && (mx0 !== null || arcR >= 0)) {
-          var c = ringCell(ctx.fillStyle);
+          var c = ringCell();
           if (c) {
             matched++;
             ctx.fillStyle = RING; // restored by the cell's own restore()
@@ -3627,39 +3621,34 @@
       };
       return ctx;
     }
-    var mx0 = null, my0 = 0, arcX = 0, arcY = 0, arcR = -1;
+    var mx0 = null, my0 = 0, arcX = 0, arcY = 0, arcR = -1, minX = null;
     var coreView = api.coreView = [0, 0, 0, 0];
     // is this path (first point mx0/my0, or circle arcX/arcY/arcR) the border of a played cell, as
     // the core draws it this frame? Its first point is on the cell's edge (radius r + ~5 and the
     // shape's wobble), and its colour is the cell's own darkened (x0.9, the 2016 border): food or a
     // neighbour touching the cell has neither. With "No colors", the place only.
-    function ringCell(style) {
+    // Is this path the border of a played cell, as the core draws it this frame? By its shape only
+    // (the colour isn't the cell's with a skin, and ejected mass has the cell's colour): the core
+    // starts a cell's outline at angle 0, on the right edge (measured: first point within ~5° of the
+    // centre's height, ~r + 19 out at size 33), and the outline goes round to the left edge. Food or
+    // ejected mass touching the right edge start there too, but never reach past the centre.
+    // Zoomed out, circles: the same centre.
+    function ringCell() {
       var list = targets.cells, F = targets.F;
       for (var i = 0; i < list.length; i++) {
         var t = list[i], p = t.p, x = F[(p + 20) >> 2], y = F[(p + 24) >> 2], cr = F[(p + 28) >> 2];
         if (!(cr > 0)) continue;
         if (arcR >= 0) {
           var tol = cr * 0.12 + 3;
-          if (Math.abs(arcX - x) > tol || Math.abs(arcY - y) > tol || Math.abs(arcR - cr) > cr * 0.15 + 8) continue;
-        } else {
-          var dx = mx0 - x, dy = my0 - y, d = Math.sqrt(dx * dx + dy * dy);
-          if (Math.abs(d - cr) > cr * 0.3 + 12) continue;
+          if (Math.abs(arcX - x) > tol || Math.abs(arcY - y) > tol || arcR < cr * 0.8 || arcR > cr * 1.3 + 25) continue;
+          return { r: cr };
         }
-        if (t.dark && api.coreColors !== false && !t.dark[String(style).toLowerCase()]) {
-          // in place but not in a colour we expected: kept for debugging (api.ringMiss)
-          var rm = api.ringMiss || (api.ringMiss = []);
-          if (rm.length < 20) rm.push({ style: String(style), want: Object.keys(t.dark), r: Math.round(cr) });
-          continue;
-        }
+        var dx = mx0 - x, dy = my0 - y;
+        if (dx < cr * 0.8 || dx > cr * 1.3 + 25 || Math.abs(dy) > dx * 0.12 + 3) continue; // right edge
+        if (minX === null || minX > x - dx * 0.5) continue;                                 // round to the left
         return { r: cr };
       }
       return null;
-    }
-    function darker(rgb) {
-      if (!rgb) return null;
-      var s = "#";
-      for (var i = 0; i < 3; i++) s += ("0" + Math.floor(rgb[i] * 0.9).toString(16)).slice(-2);
-      return s;
     }
     function ringTargets() {
       var s = state.socket, box = s && s.boxes && s.boxes[1] && s.boxes[s.active];
@@ -3669,21 +3658,6 @@
       try { cells = coreCells(); } catch (e) { cells = null; }
       if (!cells) return null;
       cells = cells.filter(function (c) { return mine[c.id]; });
-      // the colour the core got for the cell: from whichever connection showed it first (public
-      // servers colour our cells differently on each connection), else this connection's
-      // with a skin, the core draws the border in the skin's colour (as registered; darkened or not)
-      var crgb = s.coreRgb || {};
-      cells.forEach(function (c) {
-        var w = box.world.cells[c.id], ok = {};
-        var d = darker(crgb[c.id] || (w && w.rgb)); if (d) ok[d] = 1;
-        var sk = w && w.skin && w.skin.length ? latin1(w.skin) : null, sc = sk ? skinColors[sk] : undefined;
-        if (sc !== undefined) {
-          var rgb = [(sc >> 16) & 255, (sc >> 8) & 255, sc & 255];
-          ok[darker(rgb)] = 1; ok[darker([rgb[0] / 0.9, rgb[1] / 0.9, rgb[2] / 0.9].map(function (v) { return Math.min(255, Math.ceil(v)); }))] = 1;
-          ok["#" + ("00000" + sc.toString(16)).slice(-6)] = 1;
-        }
-        c.dark = Object.keys(ok).length ? ok : null;
-      });
       return cells.length ? { cells: cells, F: f32() } : null;
     }
     function u32() { var M = window.Module; return M && M.HEAPU8 ? (M.__u32 && M.__u32.buffer === M.HEAPU8.buffer ? M.__u32 : (M.__u32 = new Uint32Array(M.HEAPU8.buffer))) : null; }
