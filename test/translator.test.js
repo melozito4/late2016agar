@@ -161,7 +161,7 @@ test("skin book: equippable, spine-less, free skins, manifest base", () => {
     "Gameplay - Free Skins": [{ id: "Poland", image: "poland.png", showName: "YES" }, { id: "doge", image: "doge.png", showName: "NO" }]
   }, "https://c/live/v15/", { "Banana.png": 10900 }, "10935");
   assert.deepStrictEqual(sb.byName["%banana"], { url: "https://c/live/v15/10900/Banana.png", color: 0x004f0f }); // 0xRRGGBBAA -> RGB
-  assert.deepStrictEqual(sb.byProduct.skin_alien, { url: null, color: 0, spine: true });
+  assert.deepStrictEqual(sb.byProduct.skin_alien, { url: null, color: 0, spine: true, spinePng: null });
   assert.strictEqual(sb.byName["%alien"], undefined);
   assert.strictEqual(sb.byName["%empty"], undefined);
   assert.deepStrictEqual(sb.free.poland, { url: "https://c/live/v15/10935/poland.png", showName: true });
@@ -608,4 +608,23 @@ test("party: another player's cell (ext 0x04) isn't us; its name goes to the lea
   assert.strictEqual(td.decode(lb.subarray(9, 13)), "kurd");
   assert.strictEqual(lb[5], 0); // not ours
   assert.strictEqual(lb[14], 1); // ours
+});
+
+test("animated skins: stage 1 comes from their idle animation's spine .png", () => {
+  const book = new L.SkinBook();
+  book.load({
+    "Gameplay - Equippable Skins": [
+      { productId: "skin_alien_kid_level_1", image: "uses_spine", cellColor: "0x03620000" },
+      { productId: "skin_banana", image: "Banana.png", cellColor: "0xffff00ff" },
+    ],
+    "Visual - Prod. Spine Animations": [
+      { action: "glow", productId: "skin_alien_kid_level_1", spineFileName: "SkinEffects" },
+      { action: "idle", productId: "skin_alien_kid_level_1", spineFileName: "Alien_Kid" },
+    ],
+  }, "https://cdn/live/v15/", { "Alien_Kid.png": "10935" }, "10935");
+  const e = book.byProduct.skin_alien_kid_level_1;
+  assert.strictEqual(e.spine, true);
+  assert.strictEqual(e.spinePng, "https://cdn/live/v15/10935/Alien_Kid.png");
+  assert.strictEqual(e.color, 0x036200);
+  assert.strictEqual(book.byProduct.skin_banana.spinePng, null);
 });

@@ -595,11 +595,18 @@
   SkinBook.prototype.load = function (config, base, manifest, cid) {
     var url = function (img) { return base + (manifest[img] || cid) + "/" + img; };
     var eq = config["Gameplay - Equippable Skins"] || [];
+    // animated skins: the spine file of their idle animation; its .png holds the frames, stage 1
+    // first (at 0,0, 512x512, in every one of today's 64 files)
+    var spineFile = {};
+    (config["Visual - Prod. Spine Animations"] || []).forEach(function (a) {
+      if (a && a.action === "idle" && a.productId && a.spineFileName && !spineFile[a.productId]) spineFile[a.productId] = a.spineFileName;
+    });
     for (var i = 0; i < eq.length; i++) {
       var s = eq[i];
       if (!s.productId || s.productId === "skin_empty") continue;
       var spine = !s.image || s.image === "uses_spine";
-      this.byProduct[s.productId] = { url: spine ? null : url(s.image), color: skinColor(s.cellColor), spine: spine };
+      this.byProduct[s.productId] = { url: spine ? null : url(s.image), color: skinColor(s.cellColor), spine: spine,
+        spinePng: spine && spineFile[s.productId] ? url(spineFile[s.productId] + ".png") : null };
       if (spine) continue;
       var reg = s.productId.indexOf("skin_") === 0 ? "%" + s.productId.slice(5) : s.productId;
       this.byName[reg] = { url: url(s.image), color: skinColor(s.cellColor) };
@@ -1165,6 +1172,29 @@
     }).catch(function (e) { console.warn("[late2016] skin config failed:", e); });
   }
 
+  // stage 1 of an animated skin: the first 512x512 frame of its spine .png, as a blob URL (the
+  // image loader gives the Miniclip CDN its CORS request: see the Image src hook)
+  var stills = {};
+  function spineStill(e) {
+    if (e.still) return Promise.resolve(e.still);
+    if (!stills[e.spinePng]) stills[e.spinePng] = new Promise(function (res, rej) {
+      var img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = function () {
+        try {
+          var c = document.createElement("canvas"), n = Math.min(512, img.naturalHeight || 512);
+          c.width = c.height = n;
+          c.getContext("2d").drawImage(img, 0, 0, n, n, 0, 0, n, n);
+          c.toBlob(function (b) { b ? res(URL.createObjectURL(b)) : rej(new Error("toBlob")); }, "image/png");
+        } catch (err) { rej(err); }
+      };
+      img.onerror = function () { rej(new Error("load " + e.spinePng)); };
+      img.src = e.spinePng;
+    });
+    return stills[e.spinePng].then(function (u) { e.still = u; return u; });
+  }
+
+  api.spineStill = spineStill;
   function coreRegister(name, regName, url, flags, color) {
     if (!window.core || !window.core.registerSkin) return false;
     try { window.core.registerSkin(name, regName, url, flags, color); return true; } catch (e) { console.warn("[late2016] registerSkin", e); return false; }
@@ -1182,10 +1212,16 @@
       var e = skins.book.byName[s];
       if (e) { if (coreRegister(null, s, e.url, 2, e.color)) skins.registered[key] = 2; return; }
       var id = "skin_" + s.slice(1), known = skins.book.byProduct[id];
-      // Animated (spine) skins have no still image. Left unregistered, the core ignores the skin
-      // string and draws the plain cell in the colour the server sends. (They used to fall through
-      // to the custom-skin path below: a made-up URL registered with colour 0 drew them black.)
-      if (known && known.spine) { skins.registered[key] = 3; return; }
+      // Animated (spine) skins: the 2016 core can't animate them, so they get their first stage, a
+      // still frame cut from the spine .png. Without one, the plain cell in the server's colour.
+      if (known && known.spine) {
+        if (!known.spinePng) { skins.registered[key] = 3; return; }
+        skins.registered[key] = 1;
+        spineStill(known).then(function (u) {
+          skins.registered[key] = coreRegister(null, s, u, 2, known.color) ? 2 : 3;
+        }).catch(function (e) { log("animated skin", s, e); skins.registered[key] = 3; });
+        return;
+      }
       if (s.charAt(0) === "%" && !known) { // custom skin: only when its .meta exists
         skins.registered[key] = 1;
         fetch(CUSTOM_SKINS + id + ".meta").then(function (r) { return r.ok ? r.text() : ""; }).then(function (meta) {
@@ -1624,6 +1660,7 @@
     function skinImg(id) {
       var e = skins.book.byProduct[id];
       if (e && e.url) return e.url;
+      if (e && e.spine && e.spinePng) { if (e.still) return e.still; spineStill(e).then(function () { update(); }).catch(function () {}); }
       if (/^skin_custom/.test(id)) return CUSTOM_SKINS + id + ".png";
       return null;
     }
@@ -2687,7 +2724,15 @@
       updateIndicator();
     }
 
-    return { cfg: cfg, active: active, attach: attach, onSpawn: onSpawn, onDeath: onDeath, onSwitch: onSwitch, swap: swap, set: set,
+    // respawn: the second cell comes back on the new connection once it's ready (true when done)
+    function spawnSecond(s) {
+      if (!active() || !spawnPacket) return true;
+      var b = s.boxes[1];
+      if (!b || !b.ws || b.ws.readyState !== 1 || !b.t.ready) return false;
+      if (!alive(b)) s._sendTo(b, spawnPacket);
+      return true;
+    }
+    return { cfg: cfg, active: active, attach: attach, spawnSecond: spawnSecond, onSpawn: onSpawn, onDeath: onDeath, onSwitch: onSwitch, swap: swap, set: set,
       user2: function () { return user2; },
       // tests: the second account's column with made-up data (nothing is sent)
       testUser2: function (u) { user2 = u; renderPanel2(); } };
@@ -2707,6 +2752,7 @@
     if (!core || typeof core.connect !== "function" || core.connect.__late) return;
     var origConnect = core.connect.bind(core);
     core.connect = function (url) {
+      state.coreUrl = url; // for respawn
       try { core.disableIntegrityChecks(true); } catch (e) {}
       ui2016.hookCore(core);
       return origConnect(url);
@@ -2989,9 +3035,42 @@
   var ZOOM_KEY = "late2016_zoom";
   try { window.__lateZoomUnlimited = localStorage.getItem(ZOOM_KEY) === "1"; } catch (e) { window.__lateZoomUnlimited = false; }
 
+  // ---- respawn: a new connection to the same server (and party), and the same nick again (the
+  // 2016 UI sends it again on connect while in game; if it doesn't, it's sent here). With multibox,
+  // the second cell comes back too if it was alive.
+  function respawn() {
+    var s = state.socket;
+    if (!s || !state.coreUrl || !window.core || typeof window.core.connect !== "function") return false;
+    var b0 = s.boxes[0], b1 = s.boxes[1];
+    var nick = (b0 && b0.t.nick) || "", again2 = !!(b1 && b1.t.ownIds.length);
+    log("respawn: reconnecting to", state.coreUrl, again2 ? "(both cells)" : "");
+    window.core.connect(state.coreUrl);
+    var t0 = Date.now(), nickSent = false, done2 = !again2;
+    (function wait() {
+      var ns = state.socket, now = Date.now();
+      if (now - t0 > 8000) return;
+      if (ns && ns !== s && ns.readyState === 1) {
+        var n0 = ns.boxes[0];
+        if (!nickSent && n0 && n0.t.ready && now - t0 > 1500 && !n0.t.ownIds.length) {
+          nickSent = true;
+          try { window.core.sendNick(nick); } catch (e) {}
+        }
+        if (!done2) done2 = multibox.spawnSecond(ns);
+        if ((nickSent || (n0 && n0.t.ownIds.length)) && done2) return;
+      }
+      setTimeout(wait, 100);
+    })();
+    return true;
+  }
+  respawn.canRespawn = function () {
+    var s = state.socket;
+    return !!(s && state.coreUrl && s.boxes.some(function (b) { return b && b.t.ownIds.length; }));
+  };
+  api.respawn = respawn;
+
   // ---- keybinds: macro W (feed while held), double split (2 splits), quad split (4 splits)
   var KEYS_KEY = "late2016_keys";
-  var keys = api.keys = { macro: "KeyE", double: "KeyR", quad: "KeyT", swap: "Tab" };
+  var keys = api.keys = { macro: "KeyE", double: "KeyR", quad: "KeyT", swap: "Tab", respawn: "KeyQ" };
   try { var savedKeys = JSON.parse(localStorage.getItem(KEYS_KEY) || "null"); if (savedKeys) for (var kk in keys) if (savedKeys[kk]) keys[kk] = savedKeys[kk]; } catch (e) {}
   var SPLIT_GAP = 40;  // ms between splits: one per server tick, so every split lands
   var FEED_GAP = 25;   // ms between ejects while the macro key is held
@@ -3017,13 +3096,15 @@
       if (feedDelay) { clearTimeout(feedDelay); feedDelay = null; }
     }
     window.addEventListener("keydown", function (e) {
-      if (e.code !== keys.macro && e.code !== keys.double && e.code !== keys.quad && e.code !== keys.swap) return;
+      if (e.code !== keys.macro && e.code !== keys.double && e.code !== keys.quad && e.code !== keys.swap && e.code !== keys.respawn) return;
       if (!playing()) return;
       if (e.code === keys.swap && !multibox.active()) return; // Tab stays Tab without multibox (or outside a party)
+      if (e.code === keys.respawn && !respawn.canRespawn()) return; // no cell of ours: Q stays the core's (spectate)
       e.preventDefault(); e.stopImmediatePropagation();
       if (held[e.code]) return; // key repeat
       held[e.code] = true;
       if (e.code === keys.swap) { stopFeed(); multibox.swap(); return; }
+      if (e.code === keys.respawn) { stopFeed(); respawn(); return; }
       if (e.code === keys.macro) {
         // feeds right away and every FEED_GAP ms while held
         try { window.core.eject(); } catch (err) {}
@@ -3055,7 +3136,7 @@
     var box = document.createElement("div");
     box.id = "late-keys";
     box.style.cssText = "width:100%;display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin-top:4px";
-    var names = { macro: "Macro W", double: "Double split", quad: "Quad split", swap: "Switch cell" };
+    var names = { macro: "Macro W", double: "Double split", quad: "Quad split", swap: "Switch cell", respawn: "Respawn" };
     function label(code) { return code ? code.replace(/^Key|^Digit/, "") : "none"; }
     Object.keys(names).forEach(function (k) {
       var b = document.createElement("button");
