@@ -346,7 +346,14 @@
       if (fl & 0x02) r.p += 3;
       if (fl & 0x04) skin = r.strBytes();
       if (fl & 0x08) name = r.strBytes();
-      if (ext & 0x04) { needsRewrite = true; this.playerId = new DataView(u8.buffer, u8.byteOffset).getUint32(r.p, true); r.p += 4; }
+      if (ext & 0x04) {
+        // the cell's player id: every player's cells carry it (in parties at least), so it's ours
+        // only on our own cells; on the others it names that player on the leaderboard
+        var pid = new DataView(u8.buffer, u8.byteOffset).getUint32(r.p, true);
+        needsRewrite = true; r.p += 4;
+        if (own.indexOf(id) >= 0) this.playerId = pid;
+        else if (name && name.length) this.lbNames[pid] = name.slice();
+      }
       if (nick && !name && !named[id] && own.indexOf(id) >= 0) needsRewrite = true;
       if (hook && (skin || name)) hook(skin, name);
     }
@@ -2806,7 +2813,7 @@
     var bx0, by0, bx1, by1;
     var heap = { W: 0, ID: -1, at: 0, tries: 0 };
     function ringHooks(ctx) {
-      var sv = ctx.save, bp = ctx.beginPath, mt = ctx.moveTo, lt = ctx.lineTo, fl = ctx.fill, st = ctx.stroke;
+      var sv = ctx.save, bp = ctx.beginPath, mt = ctx.moveTo, lt = ctx.lineTo, ar = ctx.arc, fl = ctx.fill, st = ctx.stroke;
       function point(x, y) {
         npts++;
         if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
@@ -2815,6 +2822,11 @@
       ctx.beginPath = function () { npts = 0; bx0 = by0 = Infinity; bx1 = by1 = -Infinity; return bp.call(ctx); };
       ctx.moveTo = function (x, y) { if (targets) point(x, y); return mt.call(ctx, x, y); };
       ctx.lineTo = function (x, y) { if (targets) point(x, y); return lt.call(ctx, x, y); };
+      // zoomed out, the core draws cells as circles (outer r+5, inner r-5) instead of polygons
+      ctx.arc = function (x, y, r) {
+        if (targets) { point(x - r, y - r); point(x + r, y + r); npts += 8; }
+        return ar.apply(ctx, arguments);
+      };
       ctx.fill = function () {
         // the first fill after a save() is a cell's border polygon
         if (targets && fills++ === 0 && npts >= 5) {

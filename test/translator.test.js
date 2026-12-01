@@ -593,3 +593,19 @@ test("stuckOwn: a piece that stopped while the rest of its connection moves", ()
   assert.deepStrictEqual(L.stuckOwn(track, [[1, 2], [3, 4]], now), [2]);
   assert.deepStrictEqual(L.stuckOwn(track, [[1, 2, 5]], now), [2]);
 });
+
+test("party: another player's cell (ext 0x04) isn't us; its name goes to the leaderboard", () => {
+  const t = new L.Translator("x/y");
+  t.ready = true; t.nick = "ring"; t.ownIds = [7];
+  // cell 9 (someone else): flags 0x8a (ext + color + name "kurd"), ext 0x04 + player id 13
+  const pkt = hex("10" + "0000" + "09000000" + "01000000" + "02000000" + "1e00" + "8a" + "04" + "aabbcc" + Buffer.from("kurd\0").toString("hex") + "0d000000"
+    + "00000000" + "0000");
+  t._cells(pkt);
+  assert.strictEqual(t.playerId, 0);
+  // the party leaderboard (54): kurd by id only, then us (0x08)
+  const lb = t._leaderboard(hex("36" + "0200" + "04" + "0d000000" + "08"));
+  const td = new TextDecoder();
+  assert.strictEqual(td.decode(lb.subarray(9, 13)), "kurd");
+  assert.strictEqual(lb[5], 0); // not ours
+  assert.strictEqual(lb[14], 1); // ours
+});
