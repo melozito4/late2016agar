@@ -2940,18 +2940,38 @@
       return [R[0] + c * w, R[1] + r * h, R[0] + (c + 1) * w, R[1] + (r + 1) * h];
     }
     function inRect(v, x, y) { return x >= v[0] && x < v[2] && y >= v[1] && y < v[3]; }
-    // does one of our own connections show this cell? Its view rectangle while playing; dead or
-    // spectating, the server sends its camera instead: a spectator's view around it (~5000 x 2900)
+    // Does one of our own connections have this cell? Asked of their worlds, not of their view
+    // rectangles: the rectangle the server sends while playing is bigger than the part it sends
+    // cells for, and the band in between showed nothing (a dark ring around the view). Food lines
+    // up exactly between connections (frames, see fitFrames): within 3 units; a moving cell can be
+    // a tick or two apart on another connection: within half its size (60 at least).
+    var mainGrid = null, mainKey = "";
+    var GRID = 200;
+    function gridKey(gx, gy) { return (gx + 1000) * 4000 + (gy + 1000); }
+    function ownGrid() {
+      var key = sock ? sock.boxes.map(function (b) { return b && !b.cal ? b.world.tick : -1; }).join(",") : "";
+      if (mainGrid && key === mainKey) return mainGrid;
+      var g = new Map();
+      if (sock) sock.boxes.forEach(function (b) {
+        if (!b || b.cal) return;
+        var cs = b.world.cells;
+        for (var id in cs) {
+          var c = cs[id], k = gridKey(Math.floor(c.x / GRID), Math.floor(c.y / GRID));
+          var l = g.get(k); if (!l) g.set(k, l = []);
+          l.push(c);
+        }
+      });
+      mainGrid = g; mainKey = key;
+      return g;
+    }
     function mainSees(x, y, size) {
-      var now = Date.now();
-      for (var i = 0; i < 2; i++) {
-        var b = sock && sock.boxes[i];
-        if (!b) continue;
-        var v = b.t.view, c = b.t.cam;
-        if (v && now - (b.t.viewAt || 0) < 1500) {
-          if (x >= v[0] - size && x <= v[2] + size && y >= v[1] - size && y <= v[3] + size) return true;
-        } else if (c && now - (b.t.camAt || 0) < 1500) {
-          if (Math.abs(x - c[0]) <= 2500 + size && Math.abs(y - c[1]) <= 1450 + size) return true;
+      var g = ownGrid(), tol = size <= 40 ? 3 : Math.max(60, size * 0.5), r = Math.ceil(tol / GRID);
+      var gx = Math.floor(x / GRID), gy = Math.floor(y / GRID), ds = Math.max(2, size * 0.15);
+      for (var i = gx - r; i <= gx + r; i++) for (var j = gy - r; j <= gy + r; j++) {
+        var l = g.get(gridKey(i, j)); if (!l) continue;
+        for (var k = 0; k < l.length; k++) {
+          var c = l[k];
+          if (Math.abs(c.x - x) <= tol && Math.abs(c.y - y) <= tol && Math.abs(c.size - size) <= ds) return true;
         }
       }
       return false;
