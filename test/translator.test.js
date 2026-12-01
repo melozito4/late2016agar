@@ -84,7 +84,7 @@ test("leaderboard 53 becomes 49 with cached names", () => {
   t.nick = "me";
   t.ownIds = [42];
   const a = t._leaderboard(hex("35" + "06" + "416c6900" + "05000000" + "04" + "09000000" + "08"));
-  assert.strictEqual(toHex(a), "31" + "03000000" + "00000000" + "416c6900" + "00000000" + "00" + "2a000000" + "6d6500");
+  assert.strictEqual(toHex(a), "31" + "03000000" + "00000000" + "416c6900" + "00000000" + "00" + "01000000" + "6d6500"); // us: red (bit 0)
   const b = t._leaderboard(hex("35" + "04" + "05000000"));
   assert.strictEqual(toHex(b), "31" + "01000000" + "00000000" + "416c6900");
 });
@@ -272,7 +272,7 @@ test("leaderboard: our player id without the 0x08 flag still counts as us", () =
   const t = new L.Translator("x/y");
   t.nick = "me"; t.ownIds = [42]; t.playerId = 777;
   const out = t._leaderboard(hex("35" + "06" + "416c6900" + "05000000" + "04" + "09030000"));
-  assert.strictEqual(toHex(out), "31" + "02000000" + "00000000" + "416c6900" + "2a000000" + "6d6500");
+  assert.strictEqual(toHex(out), "31" + "02000000" + "00000000" + "416c6900" + "01000000" + "6d6500");
 });
 
 test("multibox merge: one owner per cell, new cells in full, cells the other connection sees stay", () => {
@@ -338,7 +338,7 @@ test("leaderboard: our entry carries a live own cell id (eaten/removed cells are
   assert.deepStrictEqual(t.ownIds, [20]);
   let lb = t._leaderboard(Uint8Array.from([53, 0x08]));
   assertLeaderboard49(lb);
-  assert.strictEqual(new DataView(lb.buffer).getUint32(5, true), 20);
+  assert.strictEqual(new DataView(lb.buffer).getUint32(5, true), 1); // red: bit 0
   // removal list takes our last cell: falls back to 1
   t._cells(Uint8Array.from([16, 0, 0, ...u32(0), 1, 0, ...u32(20)]));
   assert.deepStrictEqual(t.ownIds, []);
@@ -361,7 +361,7 @@ test("leaderboard 54 (party) has 2 more bytes before the 53 list", () => {
   const dv = new DataView(lb.buffer);
   assert.strictEqual(dv.getUint32(1, true), 3);
   assert.strictEqual(Buffer.from(lb.subarray(9, 21)).toString(), "land cruiser"); // first entry, not an empty one
-  assert.strictEqual(dv.getUint32(22, true), 77); // second entry is us, with a live own cell id
+  assert.strictEqual(dv.getUint32(22, true), 1); // second entry is us: red
 });
 
 test("normalize: two connections with their own map offsets share one frame (border, cells, camera, mouse)", () => {
@@ -531,16 +531,15 @@ test("the version shown in game matches manifest.json", () => {
 test("multibox leaderboard: the other connection's player is drawn as ours, with ids the core knows", () => {
   const t = new L.Translator("x");
   t.ready = true; t.nick = "me"; t.ownIds = [5]; t.playerId = 45000;
-  t.lbOwnId = () => 777;                                   // our cell under the other connection's id
-  t.lbOtherId = (pid) => (pid === 45099 ? 888 : 0);       // the other connection's player
+  t.lbOther = (pid) => pid === 45099;                      // the other connection's player
   const enc = (s) => [...Buffer.from(s, "utf8")];
   const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
   const lb = t._leaderboard(Uint8Array.from([53, 0x06, ...enc("cell two"), 0, ...u32(45099), 0x08, 0x06, ...enc("x"), 0, ...u32(1)]));
   const dv = new DataView(lb.buffer);
   assert.strictEqual(dv.getUint32(1, true), 3);
-  assert.strictEqual(dv.getUint32(5, true), 888);          // 1. the other cell: ours
+  assert.strictEqual(dv.getUint32(5, true), 1);            // 1. the other cell: ours (red)
   const second = 5 + 4 + Buffer.byteLength("cell two") + 1;
-  assert.strictEqual(dv.getUint32(second, true), 777);     // 2. this cell: ours, core's id
+  assert.strictEqual(dv.getUint32(second, true), 1);       // 2. this cell: ours (red)
   assert.strictEqual(dv.getUint32(second + 4 + 3, true), 0); // 3. a stranger
 });
 

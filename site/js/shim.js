@@ -410,7 +410,10 @@
     return out;
   };
 
-  // 53 -> 49: u32 count, then (u32 id, name\0) per entry.
+  // 53 -> 49: u32 count, then (u32 flags, name\0) per entry.
+  // The 2016 core keeps that first word as it comes and draws the entry red when bit 0 is set
+  // (agario.core: entry & 1): it's a "this is you" flag, not an id. Sending a cell id there made
+  // our entry red only when the id happened to be odd.
   // 54 (party servers) is the same list after 2 more bytes (01 00); read from byte 1 they became two
   // empty entries ("An unnamed cell") on top and pushed everyone, our red entry too, two places down.
   Translator.prototype._leaderboard = function (u8) {
@@ -422,24 +425,18 @@
       // us: flagged 0x08, or (seen on today's servers) just our player id (ext & 0x04 bytes on our cells)
       var me = (fl & 0x08) || (id && this.playerId && id === this.playerId);
       if (me) {
-        // the core draws red an id it has as one of our live cells (multibox: maybe under the
-        // other connection's id, hence lbOwnId)
-        fl |= 0x08; name = utf8enc ? utf8enc.encode(this.nick) : [];
-        id = (this.lbOwnId && this.lbOwnId()) || this.ownIds[this.ownIds.length - 1] || 1;
+        name = utf8enc ? utf8enc.encode(this.nick) : [];
       } else if (fl & 0x04) {
         if (name) this.lbNames[id] = name; else name = this.lbNames[id];
         // multibox: the other connection's player is us too (its server flags it, this one doesn't)
-        var other = this.lbOtherId && this.lbOtherId(id);
-        if (other) { fl |= 0x08; id = other; }
+        if (this.lbOther && this.lbOther(id)) me = true;
       }
-      entries.push({ id: id, name: name || new Uint8Array(0), me: !!(fl & 0x08) });
+      entries.push({ name: name || new Uint8Array(0), me: !!me });
     }
     // today's servers send up to 30 entries; the 2016 board showed 10
     entries = entries.slice(0, 10);
     var w = new Writer().u8(49).u32(entries.length);
-    for (var i = 0; i < entries.length; i++) {
-      w.u32(entries[i].me ? entries[i].id : 0).bytes(entries[i].name).u8(0);
-    }
+    for (var i = 0; i < entries.length; i++) w.u32(entries[i].me ? 1 : 0).bytes(entries[i].name).u8(0);
     return w.out();
   };
 
@@ -2027,14 +2024,8 @@
     var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false, ids: { alias: {}, claimed: {} } };
     // our cells as the core knows them (ids may be the other connection's, see aliasIds)
     box.own = function () { return t.ownIds.map(function (id) { var c = box.ids.alias[id]; return c === undefined ? id : c; }); };
-    // leaderboard: our entry under an id the core has as ours, and the other cell's player as ours too
-    t.lbOwnId = function () { var o = box.own(); return o[o.length - 1] || 0; };
-    t.lbOtherId = function (pid) {
-      var ob = self.boxes[1 - idx];
-      if (!ob || !ob.t.playerId || ob.t.playerId !== pid) return 0;
-      var o = ob.own();
-      return o[o.length - 1] || 0;
-    };
+    // leaderboard: the other cell's player is us too (red)
+    t.lbOther = function (pid) { var ob = self.boxes[1 - idx]; return !!(ob && ob.t.playerId && ob.t.playerId === pid); };
     t.normalize = true; // both connections in one frame (see Translator.normalize)
     t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
     t.onCell = onCell;
