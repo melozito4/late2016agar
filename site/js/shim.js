@@ -682,9 +682,15 @@
   // - a cell the core doesn't know yet goes with its colour/skin/name (from either world: the
   //   server only sends those once per connection);
   // - a cell one connection stops seeing stays while the other connection still sees it.
+  // - a cell that died (eaten, or one of ours removed) never goes back to the core: op 32 puts ids on
+  //   the core's own-id list for good (until op 20/18), so a late update from the other connection,
+  //   or one held back on this one, brought an eaten piece of ours back as ours, frozen, pulling
+  //   the camera.
   // known (id -> 1): what the core has; owner (id -> connection): both are updated here.
-  function mergeForCore(u8, idx, worlds, owns, known, owner) {
+  // opts (optional): { dead: id -> 1, ownEver: id -> 1 (ids the core got in op 32) }.
+  function mergeForCore(u8, idx, worlds, owns, known, owner, opts) {
     var r = new Reader(u8, 1), w = new Writer().u8(16), i, other = worlds[1 - idx];
+    var dead = opts && opts.dead, ownEver = (opts && opts.ownEver) || {};
     function ownerOf(id) {
       if (owns[idx] && owns[idx].indexOf(id) >= 0) return (owner[id] = idx);
       if (owns[1 - idx] && owns[1 - idx].indexOf(id) >= 0) return (owner[id] = 1 - idx);
@@ -698,6 +704,7 @@
       var eater = r.u32(), eaten = r.u32();
       w.u32(eater).u32(eaten);
       delete known[eaten]; delete owner[eaten];
+      if (dead) dead[eaten] = 1;
     }
     while (r.left() >= 4) {
       var start = r.p, id = r.u32();
@@ -710,6 +717,7 @@
       if (fl & 0x08) r.strBytes();
       var mine = ownerOf(id) === idx;
       if (known[id]) { if (mine) w.bytes(u8.subarray(start, r.p)); continue; }
+      if (dead && dead[id]) continue; // gone: not back
       var a = worlds[idx].cells[id] || {}, b = (other && other.cells[id]) || {};
       var rgb = a.rgb || b.rgb, skin = a.skin || b.skin, name = a.name || b.name;
       var nf = (fl & 0x31) | 0x02 | (skin && skin.length ? 0x04 : 0) | (name && name.length ? 0x08 : 0);
@@ -726,6 +734,7 @@
         var rid = r.u32();
         if (other && other.cells[rid]) { if (owner[rid] === idx) owner[rid] = 1 - idx; continue; } // still seen
         keep.push(rid); delete known[rid]; delete owner[rid];
+        if (dead && ownEver[rid]) dead[rid] = 1;
       }
     }
     w.u8(keep.length & 255).u8(keep.length >> 8);
@@ -2047,7 +2056,8 @@
         var other = self.boxes[1 - idx], merged = !!(other && self.boxes[idx] === box && self.known);
         if (op === 16) {
           self._toCore(merged ? mergeForCore(b, idx, [self.boxes[0] && self.boxes[0].world, self.boxes[1] && self.boxes[1].world],
-            [self.boxes[0] && self.boxes[0].own(), self.boxes[1] && self.boxes[1].own()], self.known, self.owner) : b);
+            [self.boxes[0] && self.boxes[0].own(), self.boxes[1] && self.boxes[1].own()], self.known, self.owner,
+            { dead: self.dead || (self.dead = {}), ownEver: self.ownEver || (self.ownEver = {}) }) : b);
           // after the packet that still names them: duplicates of one cell leave (see dedupeBoxes)
           if (merged) self._dropFromCore(dedupeBoxes(self.boxes, self.known));
           var now = Date.now();
@@ -2093,8 +2103,11 @@
   LateSocket.prototype._toCore = function (b) {
     // what the core has as our cells (see findGhosts)
     var op = b[0], co = this.coreOwn || (this.coreOwn = {});
-    if (op === 32 && b.length >= 5) co[new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(1, true)] = 1;
-    else if (op === 18 || op === 20) this.coreOwn = {};
+    if (op === 32 && b.length >= 5) {
+      var oid = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(1, true);
+      co[oid] = 1;
+      (this.ownEver || (this.ownEver = {}))[oid] = 1; // on the core's own-id list until 20/18
+    } else if (op === 18 || op === 20) { this.coreOwn = {}; this.ownEver = {}; if (op === 18) this.dead = {}; }
     else if (op === 16) cellsGone(b).forEach(function (g) { delete co[g]; });
     this._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
   };
@@ -2105,6 +2118,7 @@
       if (ghosts || (known && known[ids[i]])) gone.push(ids[i]);
       if (known) delete known[ids[i]];
       if (owner) delete owner[ids[i]];
+      if (ghosts) (this.dead || (this.dead = {}))[ids[i]] = 1; // and not back (see mergeForCore)
     }
     if (!gone.length) return;
     log("multibox: removed", gone.length, ghosts ? "ghost cell(s) of ours" : "duplicate cell(s)", gone.join(","));

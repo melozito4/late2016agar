@@ -25,16 +25,18 @@ function packet(eats, cells, removed) { // eats [[eater, eaten]], cells [[id,x,y
   return Uint8Array.from(b);
 }
 
-// the 2016 core, as far as multibox cares
-function Core() { this.cells = new Map(); this.own = new Set(); }
+// the 2016 core, as far as multibox cares: op 32 adds an id to its own-id list (only op 20/18
+// clear it); a cell is ours while it exists with an id on that list (agario.core: vectors +576 / +588)
+function Core() { this.cells = new Map(); this.ownIds = new Set(); }
+Object.defineProperty(Core.prototype, "own", { get() { const o = new Set(); for (const id of this.cells.keys()) if (this.ownIds.has(id)) o.add(id); return o; } });
 Core.prototype.apply = function (u8) {
   const op = u8[0], dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-  if (op === 18) { this.cells.clear(); this.own.clear(); return; }
-  if (op === 20) { this.own.clear(); return; }
-  if (op === 32) { this.own.add(dv.getUint32(1, true)); return; }
+  if (op === 18) { this.cells.clear(); this.ownIds.clear(); return; }
+  if (op === 20) { this.ownIds.clear(); return; }
+  if (op === 32) { this.ownIds.add(dv.getUint32(1, true)); return; }
   if (op !== 16) return;
   let p = 1; const eat = dv.getUint16(p, true); p += 2;
-  for (let i = 0; i < eat; i++) { const d = dv.getUint32(p + 4, true); this.cells.delete(d); this.own.delete(d); p += 8; }
+  for (let i = 0; i < eat; i++) { const d = dv.getUint32(p + 4, true); this.cells.delete(d); p += 8; }
   for (;;) {
     const id = dv.getUint32(p, true); p += 4; if (!id) break;
     const x = dv.getInt32(p, true), y = dv.getInt32(p + 4, true); p += 10;
@@ -43,7 +45,7 @@ Core.prototype.apply = function (u8) {
     this.cells.set(id, { x, y });
   }
   const n = dv.getUint16(p, true); p += 2;
-  for (let i = 0; i < n; i++) { const r = dv.getUint32(p, true); this.cells.delete(r); this.own.delete(r); p += 4; }
+  for (let i = 0; i < n; i++) { const r = dv.getUint32(p, true); this.cells.delete(r); p += 4; }
 };
 
 function simulate(seed, ticks) {
@@ -68,17 +70,17 @@ function simulate(seed, ticks) {
     box.own = () => conns[c].ownLocal.map((id) => { const v = box.ids.alias[id]; return v === undefined ? id : v; });
     return box;
   });
-  const known = {}, owner = {}, coreOwn = {}, since = {};
+  const known = {}, owner = {}, coreOwn = {}, since = {}, dead = {}, ownEver = {};
   const toCore = (b) => {
     const op = b[0];
-    if (op === 32) coreOwn[new DataView(b.buffer, b.byteOffset).getUint32(1, true)] = 1;
+    if (op === 32) { const oid = new DataView(b.buffer, b.byteOffset).getUint32(1, true); coreOwn[oid] = 1; ownEver[oid] = 1; }
     else if (op === 18 || op === 20) for (const k in coreOwn) delete coreOwn[k];
     else if (op === 16) L.cellsGone(b).forEach((g) => delete coreOwn[g]);
     core.apply(b);
   };
   const drop = (ids, ghosts) => {
     const gone = ids.filter((i) => ghosts || known[i]);
-    ids.forEach((i) => { delete known[i]; delete owner[i]; });
+    ids.forEach((i) => { delete known[i]; delete owner[i]; if (ghosts) dead[i] = 1; });
     if (gone.length) toCore(packet([], [], gone));
   };
   let now = 0;
@@ -88,7 +90,7 @@ function simulate(seed, ticks) {
     if (op === 16 || op === 32) L.aliasIds(b, box.ids, other.world);
     box.world.apply(b);
     if (op === 16) {
-      toCore(L.mergeForCore(b, c, [boxes[0].world, boxes[1].world], [boxes[0].own(), boxes[1].own()], known, owner));
+      toCore(L.mergeForCore(b, c, [boxes[0].world, boxes[1].world], [boxes[0].own(), boxes[1].own()], known, owner, { dead, ownEver }));
       drop(L.dedupeBoxes(boxes, known), false);
       drop(L.findGhosts(coreOwn, since, boxes, now), true);
     } else if (op === 32) toCore(b);

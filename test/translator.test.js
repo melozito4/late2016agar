@@ -557,3 +557,22 @@ test("multibox: a piece of ours frozen for 2 s while our other cells move is a g
   for (let n = 0; n < 55; n++) b.world.apply(cellPacket([]));
   assert.deepStrictEqual(L.findGhosts({ 3: 1, 4: 1 }, {}, [b, null], 0), []);
 });
+
+test("multibox: a piece of ours that was eaten isn't brought back by a late update", () => {
+  const wa = new L.World(), wb = new L.World(), known = {}, owner = {}, opts = { dead: {}, ownEver: { 5: 1 } };
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  const upd = cellPacket([[5, 100, 100, 40]]);
+  wb.apply(upd);
+  L.mergeForCore(upd, 1, [wa, wb], [[], [5]], known, owner, opts); // on screen, ours (cell 2)
+  assert.ok(known[5]);
+  const eat = Uint8Array.from([16, 1, 0, ...u32(9), ...u32(5), ...u32(0), 0, 0]); // merged back on cell 2
+  wb.apply(eat);
+  L.mergeForCore(eat, 1, [wa, wb], [[], []], known, owner, opts);
+  assert.ok(!known[5] && opts.dead[5]);
+  // connection 1's view of it, one tick late: dropped (the core would make it ours again, frozen)
+  const late = cellPacket([[5, 104, 100, 40]]);
+  wa.apply(late);
+  const out = L.mergeForCore(late, 0, [wa, wb], [[], []], known, owner, opts);
+  assert.strictEqual(new DataView(out.buffer).getUint32(3, true), 0, "no cell in the packet");
+  assert.ok(!known[5]);
+});
