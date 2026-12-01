@@ -2294,6 +2294,10 @@
     });
     for (var p in hg) if (!seen[p]) delete hg[p];
   };
+  // straight to the core, without the bookkeeping of our own cells (full map: other players' cells)
+  LateSocket.prototype._toCoreRaw = function (b) {
+    this._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
+  };
   // the core's own cells right now: on screen and on its own-id list (op 32, until 20/18)
   LateSocket.prototype._coreOwnNow = function () {
     var out = {}, ever = this.ownEver || {}, cc = this.coreCells || {};
@@ -2798,8 +2802,18 @@
         if (fl & 0x08) w.bytes(c.name).u8(0);
       }
     }
-    // what spectator sp hands the core for these of its cells (ids), and the ones it lost (gone)
-    function push(sp, ids, gone) {
+    // Only what the core can show: the part of the map on screen (from the frame's transform, see
+    // api.coreView) and half a screen around it. The core draws every cell it has, on screen or not:
+    // with the whole map handed over it filled ~2500 shapes a frame at normal zoom.
+    function inCoreView(x, y, size) {
+      var v = api.coreView;
+      if (!v || !v.at || performance.now() - v.at > 1000) return true;
+      var mw = (v[2] - v[0]) * 0.5 + size, mh = (v[3] - v[1]) * 0.5 + size;
+      return x >= v[0] - mw && x <= v[2] + mw && y >= v[1] - mh && y <= v[3] + mh;
+    }
+    // what spectator sp hands the core for these of its cells (ids), and the ones it lost (gone);
+    // sweep: only cells that come or go (the moving ones are already sent with their updates)
+    function push(sp, ids, gone, sweep) {
       if (!sock || sock.readyState !== 1 || state.socket !== sock) return;
       var R = mapRect(sock); if (!R) return;
       var tile = tileRect(R, sp.k), w = new Writer().u8(16).u8(0).u8(0), out = [], any = false;
@@ -2812,14 +2826,14 @@
         var c = sp.w.cells[id]; if (!c) return;
         var sid = sp.sids[id];
         if (sid === undefined) sid = sp.sids[id] = (nextSid++ >>> 0);
-        var want = inRect(tile, c.x, c.y) && !mainSees(c.x, c.y, c.size);
-        if (want) { record(w, sid, c, !sp.shown[sid]); sp.shown[sid] = 1; any = true; }
+        var want = inRect(tile, c.x, c.y) && inCoreView(c.x, c.y, c.size) && !mainSees(c.x, c.y, c.size);
+        if (want) { if (sweep && sp.shown[sid]) return; record(w, sid, c, !sp.shown[sid]); sp.shown[sid] = 1; any = true; }
         else if (sp.shown[sid]) { out.push(sid); delete sp.shown[sid]; }
       });
       if (!any && !out.length) return;
       w.u32(0).u8(out.length & 255).u8(out.length >> 8);
       out.forEach(function (sid) { w.u32(sid); });
-      sock._toCore(w.out());
+      sock._toCoreRaw(w.out());
     }
     function removeAll(sp) {
       var out = Object.keys(sp.shown).map(Number);
@@ -2827,7 +2841,7 @@
       if (!out.length || !sock || sock.readyState !== 1 || state.socket !== sock) return;
       var w = new Writer().u8(16).u8(0).u8(0).u32(0).u8(out.length & 255).u8(out.length >> 8);
       out.forEach(function (sid) { w.u32(sid); });
-      sock._toCore(w.out());
+      sock._toCoreRaw(w.out());
     }
     function send(sp, u8) {
       if (!sp.ws || sp.ws.readyState !== 1) return;
@@ -2904,8 +2918,8 @@
           for (var id in cs) { var c = cs[id]; if (c.x < x0) x0 = c.x; if (c.x > x1) x1 = c.x; if (c.y < y0) y0 = c.y; if (c.y > y1) y1 = c.y; }
           b.world.bbox = x1 >= x0 ? [x0, y0, x1, y1] : null;
         }
-        specs.forEach(function (sp) { if (sp) push(sp, Object.keys(sp.w.cells).map(Number), null); });
-      }, 500);
+        specs.forEach(function (sp) { if (sp) push(sp, Object.keys(sp.w.cells).map(Number), null, true); });
+      }, 150);
     }
     function stop() {
       clearInterval(sweepTimer); sweepTimer = null;
@@ -2927,7 +2941,12 @@
       if (active()) start(state.socket); else stop();
     }
     return { cfg: cfg, active: active, start: start, stop: stop, set: set, onCoreReset: onCoreReset,
-      count: function () { return specs.filter(Boolean).length; }, COLS: COLS, ROWS: ROWS };
+      count: function () { return specs.filter(Boolean).length; }, COLS: COLS, ROWS: ROWS,
+      // tests / late_debug: what each spectator is sent and where it should be
+      debug: function () {
+        var R = mapRect(sock);
+        return specs.map(function (sp) { return sp && { k: sp.k, view: sp.t.view, viewAt: sp.t.viewAt, tile: R && tileRect(R, sp.k), cells: Object.keys(sp.w.cells).length, shown: Object.keys(sp.shown).length }; });
+      } };
   })();
 
   window.WebSocket = function (url, protocols) {
@@ -2943,6 +2962,11 @@
     var core = window.core;
     if (!core || typeof core.connect !== "function" || core.connect.__late) return;
     var origConnect = core.connect.bind(core);
+    if (typeof core.setColors === "function" && !core.setColors.__late) {
+      var setColors = core.setColors;
+      core.setColors = function (on) { api.coreColors = !!on; return setColors.apply(core, arguments); };
+      core.setColors.__late = true;
+    }
     core.connect = function (url) {
       state.coreUrl = url; // for respawn
       try { core.disableIntegrityChecks(true); } catch (e) {}
@@ -3068,13 +3092,19 @@
     var bx0, by0, bx1, by1;
     var heap = { W: 0, ID: -1, at: 0, tries: 0 };
     function ringHooks(ctx) {
-      var sv = ctx.save, bp = ctx.beginPath, mt = ctx.moveTo, lt = ctx.lineTo, ar = ctx.arc, fl = ctx.fill, st = ctx.stroke;
+      // Only calls the core makes once per cell (or once per frame) are wrapped: lineTo (every point
+      // of every cell: tens of thousands a frame with the full map) goes straight to the canvas.
+      var sv = ctx.save, bp = ctx.beginPath, mt = ctx.moveTo, ar = ctx.arc, fl = ctx.fill, st = ctx.stroke;
       var sc = ctx.scale, tr = ctx.translate, rs = ctx.restore, rc = ctx.rect;
       ctx.scale = function () { afterScale = true; return sc.apply(ctx, arguments); };
       ctx.translate = function () {
         var r = tr.apply(ctx, arguments);
         if (afterScale) {
+          // the map's transform is set: what part of the map this frame shows (full map hands the
+          // core only those cells), and the map border under everything
           afterScale = false;
+          var m = ctx.getTransform(), cw = ctx.canvas.width, ch = ctx.canvas.height;
+          if (m.a && m.d) { var v = coreView; v[0] = -m.e / m.a; v[1] = -m.f / m.d; v[2] = (cw - m.e) / m.a; v[3] = (ch - m.f) / m.d; coreView.at = performance.now(); }
           var R = mapBorder.on && !borderDone ? borderRect() : null;
           if (R) {
             borderDone = true;
@@ -3082,30 +3112,23 @@
             bp.call(ctx);
             rc.call(ctx, R[0], R[1], R[2] - R[0], R[3] - R[1]);
             ctx.strokeStyle = RING;
-            ctx.lineWidth = Math.max(25, 4 / (Math.abs(ctx.getTransform().a) || 1));
+            ctx.lineWidth = Math.max(25, 4 / (Math.abs(m.a) || 1));
             st.call(ctx);
             rs.call(ctx);
           }
         }
         return r;
       };
-      function point(x, y) {
-        npts++;
-        if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
-      }
       ctx.save = function () { fills = 0; return sv.call(ctx); };
-      ctx.beginPath = function () { npts = 0; bx0 = by0 = Infinity; bx1 = by1 = -Infinity; return bp.call(ctx); };
-      ctx.moveTo = function (x, y) { if (targets) point(x, y); return mt.call(ctx, x, y); };
-      ctx.lineTo = function (x, y) { if (targets) point(x, y); return lt.call(ctx, x, y); };
+      ctx.beginPath = function () { mx0 = null; arcR = -1; return bp.call(ctx); };
+      // a cell's polygon starts on its edge: the first point is all that's needed
+      ctx.moveTo = function (x, y) { if (targets && mx0 === null) { mx0 = x; my0 = y; } return mt.call(ctx, x, y); };
       // zoomed out, the core draws cells as circles (outer r+5, inner r-5) instead of polygons
-      ctx.arc = function (x, y, r) {
-        if (targets) { point(x - r, y - r); point(x + r, y + r); npts += 8; }
-        return ar.apply(ctx, arguments);
-      };
+      ctx.arc = function (x, y, r) { if (targets && arcR < 0) { arcX = x; arcY = y; arcR = r; } return ar.apply(ctx, arguments); };
       ctx.fill = function () {
-        // the first fill after a save() is a cell's border polygon
-        if (targets && fills++ === 0 && npts >= 5) {
-          var r = (bx1 - bx0) / 2, cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, c = ringCell(cx, cy, r);
+        // the first fill after a save() is a cell's border (its outer polygon or circle)
+        if (fills++ === 0 && targets && (mx0 !== null || arcR >= 0)) {
+          var c = ringCell(ctx.fillStyle);
           if (c) {
             matched++;
             ctx.fillStyle = RING; // restored by the cell's own restore()
@@ -3121,16 +3144,45 @@
       };
       return ctx;
     }
-    // is this polygon one of the played cells, as the core draws it this frame?
-    function ringCell(cx, cy, r) {
+    var mx0 = null, my0 = 0, arcX = 0, arcY = 0, arcR = -1;
+    var coreView = api.coreView = [0, 0, 0, 0];
+    // is this path (first point mx0/my0, or circle arcX/arcY/arcR) the border of a played cell, as
+    // the core draws it this frame? Its first point is on the cell's edge (radius r + ~5 and the
+    // shape's wobble), and its colour is the cell's own darkened (x0.9, the 2016 border): food or a
+    // neighbour touching the cell has neither. With "No colors", the place only.
+    function ringCell(style) {
       var list = targets.cells, F = targets.F;
       for (var i = 0; i < list.length; i++) {
-        var p = list[i].p, x = F[(p + 20) >> 2], y = F[(p + 24) >> 2], cr = F[(p + 28) >> 2];
+        var t = list[i], p = t.p, x = F[(p + 20) >> 2], y = F[(p + 24) >> 2], cr = F[(p + 28) >> 2];
         if (!(cr > 0)) continue;
-        var tol = cr * 0.12 + 3;
-        if (Math.abs(cx - x) <= tol && Math.abs(cy - y) <= tol && Math.abs(r - cr) <= cr * 0.15 + 4) return { r: cr };
+        if (arcR >= 0) {
+          var tol = cr * 0.12 + 3;
+          if (Math.abs(arcX - x) > tol || Math.abs(arcY - y) > tol || Math.abs(arcR - cr) > cr * 0.15 + 8) continue;
+        } else {
+          var dx = mx0 - x, dy = my0 - y, d = Math.sqrt(dx * dx + dy * dy);
+          if (Math.abs(d - cr) > cr * 0.3 + 12) continue;
+        }
+        if (t.dark && api.coreColors !== false && style !== t.dark) continue;
+        return { r: cr };
       }
       return null;
+    }
+    function darker(rgb) {
+      if (!rgb) return null;
+      var s = "#";
+      for (var i = 0; i < 3; i++) s += ("0" + Math.floor(rgb[i] * 0.9).toString(16)).slice(-2);
+      return s;
+    }
+    function ringTargets() {
+      var s = state.socket, box = s && s.boxes && s.boxes[1] && s.boxes[s.active];
+      if (!box) return null;
+      var mine = {}, cells = null;
+      box.own().forEach(function (id) { mine[id] = 1; });
+      try { cells = coreCells(); } catch (e) { cells = null; }
+      if (!cells) return null;
+      cells = cells.filter(function (c) { return mine[c.id]; });
+      cells.forEach(function (c) { var w = box.world.cells[c.id]; c.dark = darker(w && w.rgb); });
+      return cells.length ? { cells: cells, F: f32() } : null;
     }
     function u32() { var M = window.Module; return M && M.HEAPU8 ? (M.__u32 && M.__u32.buffer === M.HEAPU8.buffer ? M.__u32 : (M.__u32 = new Uint32Array(M.HEAPU8.buffer))) : null; }
     function f32() { var M = window.Module; return M.__f32 && M.__f32.buffer === M.HEAPU8.buffer ? M.__f32 : (M.__f32 = new Float32Array(M.HEAPU8.buffer)); }
@@ -3196,16 +3248,6 @@
       }
       return false;
     };
-    function ringTargets() {
-      var s = state.socket, box = s && s.boxes && s.boxes[1] && s.boxes[s.active];
-      if (!box) return null;
-      var mine = {}, cells = null;
-      box.own().forEach(function (id) { mine[id] = 1; });
-      try { cells = coreCells(); } catch (e) { cells = null; }
-      if (!cells) return null;
-      cells = cells.filter(function (c) { return mine[c.id]; });
-      return cells.length ? { cells: cells, F: f32() } : null;
-    }
     function syncBack() {
       if (back.width !== front.width) back.width = front.width;
       if (back.height !== front.height) back.height = front.height;
