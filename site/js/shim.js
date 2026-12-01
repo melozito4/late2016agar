@@ -1404,7 +1404,8 @@
     }
 
     // the UI needs its own config loaded before it can take the user: retry until it says logged in
-    function deliverLogin(then) {
+    // from: the account the UI showed before (switching accounts)
+    function deliverLogin(then, from) {
       clearTimeout(deliverTimer);
       if (!lastLogin) return;
       var tries = 0;
@@ -1417,6 +1418,7 @@
             log("2016 UI logged in" + (target === 2 ? " (cell 2's account)" : ""));
             // what changed since the login (coins, skin, boosts, timers)
             history[target].forEach(function (h) { try { apply(h[0], h[1]); } catch (e) {} });
+            if (from) forgetItems(from);
             if (then) then();
             return;
           }
@@ -1443,10 +1445,23 @@
       if (acc === 2) providers[2] = provider;
       if (acc === target) { if (then) then(); return; }
       if (!logins[acc]) return;
+      var from = target;
       target = acc;
       lastLogin = logins[acc];
       log("2016 UI: now cell " + acc + "'s account");
-      deliverLogin(then);
+      deliverLogin(then, from);
+    }
+    // A login adds its items to what the UI already has (the other account's skins showed under
+    // Owned): the other account's items this one doesn't have go back to 0.
+    function forgetItems(from) {
+      var was = userOf(from), now = userOf(target);
+      if (!was || !now) return;
+      var ups = [];
+      for (var pid in was.wallet) {
+        if (pid === "coin" || !(was.wallet[pid] > 0) || now.wallet[pid] > 0) continue;
+        ups.push([2, "m", [[1, "v", 20], [20, "m", [[1, "v", 0], [2, "s", pid], [3, "v", 0], [4, "v", -was.wallet[pid]], [5, "v", 0]]]]]);
+      }
+      if (ups.length) deliver(77, [[1, "s", "web"]].concat(ups));
     }
 
     function apply(type, req) {
