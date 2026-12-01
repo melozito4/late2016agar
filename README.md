@@ -21,6 +21,11 @@ userscript or a Chrome extension (Manifest V3).
   with today's skins and coin prices; Events groups today's seasonal tabs; Owned to equip), XP and
   mass boosts (use the ones you own, timers), all with
   the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
+- Unlimited zoom out (settings checkbox "Unlimited zoom"): scroll out as far as you like; off, the
+  view stops where 2016 stopped. The server only sends what is near you, so far out the edges are empty.
+- Keybinds (settings, click a button and press a key): Macro W (feeds while held, ~40 a second,
+  default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
+  (40 ms) apart so every split lands.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
   smoother edges and text). The default is Retina (the screen's own resolution).
@@ -54,7 +59,9 @@ The Miniclip Terms forbid unofficial clients: using this can get the account ban
 
 - `site/`: the 2016 client (Wayback snapshot), with:
   - `js/shim.js`: protocol translation and everything listed above (see `PROTOCOL.md`).
-  - `agario.core.js`: the original 2016 core with one patch (`var c=window.Module=...`).
+  - `agario.core.js`: the original 2016 core, patched: `var c=window.Module=...`; cell polygons capped at 100
+    points; the per-frame zoom clamp (`if(zoom<1) zoom=1`) skipped when `window.__lateZoomUnlimited` is
+    set (asked through a new entry, 56, in the core's JS function table).
   - `main_out.js`: the 2016 page script, without its https→http redirect and with a relative image path.
   - `index.html`, `environment.js`, `css/master.css`: point at the shim, Facebook SDK over https,
     footer mode links that stay on this page.

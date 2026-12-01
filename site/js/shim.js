@@ -1816,12 +1816,12 @@
 
     var box = document.createElement("div");
     box.id = "late-keys";
-    box.style.cssText = "width:100%;display:flex;justify-content:center;gap:6px;margin-top:4px;font-size:12px";
+    box.style.cssText = "width:100%;display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin-top:4px";
     var names = { macro: "Macro W", double: "Double split", quad: "Quad split" };
     function label(code) { return code ? code.replace(/^Key|^Digit/, "") : "none"; }
     Object.keys(names).forEach(function (k) {
       var b = document.createElement("button");
-      b.type = "button"; b.className = "btn btn-default btn-xs";
+      b.type = "button"; b.className = "btn btn-default btn-xs"; b.style.cssText = "font-size:11px;padding:1px 5px";
       var show = function () { b.textContent = names[k] + ": " + label(keys[k]); };
       show();
       b.addEventListener("click", function () {
