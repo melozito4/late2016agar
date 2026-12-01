@@ -15,7 +15,9 @@ userscript or a Chrome extension (Manifest V3).
   account's equipped skin, XP and stats. Stays logged in across reloads.
 - Skins: every skin from today's shop, custom skins and the free name skins (e.g. `poland`).
 - Your own name on your cell (today's server doesn't send it; the client used to draw it), and in
-  red on the leaderboard (also when the server marks you only by your player id).
+  red on the leaderboard (also when the server marks you only by your player id: learned from your
+  own cells only, since in parties every player's cells carry theirs). Leaderboard entries the server
+  sends with an id only get the name that player's cells carry.
 - The original 2016 shop (Miniclip's UI, `mc/agario.js`), logged in, fed with today's account and
   config: coins, Free Coins (hourly, with timer), Skins (Premium, Events, Veteran, Free and Owned tabs
   with today's skins and coin prices; Events groups today's seasonal tabs; Owned to equip), XP and
@@ -23,11 +25,12 @@ userscript or a Chrome extension (Manifest V3).
   the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
 - Unlimited zoom out (settings checkbox "Unlimited zoom"): scroll out as far as you like; off, the
   view stops where 2016 stopped. The server only sends what is near you, so far out the edges are empty.
-- Keybinds (settings, click a button and press a key): Macro W (a tap feeds once; held for more than 300 ms it
-  feeds ~40 a second, default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
+- Keybinds (settings, click a button and press a key): Macro W (feeds as soon as it's pressed and
+  ~40 a second while held, default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
   (40 ms) apart so every split lands.
-- Multibox (settings: "Multibox" and the second cell's account: guest, Facebook or Google, not the
-  same as the first cell's): a second cell on a second connection to the same server and party.
+- Multibox, in parties only (settings: "Multibox" and the second cell's account: guest, Facebook or
+  Google, not the same as the first cell's): a second cell on a second connection to the same server
+  and party. In FFA, Teams and Experimental it stays off whatever the setting says (Tab is Tab).
   Play spawns the first cell; Tab ("Switch cell") spawns the second (or a dead one) and gives it the
   mouse, splits and feeds (a split keybind stays with the cell that had the mouse when the key was
   pressed, even if you switch during a quad split); the cells you're controlling get a pink border (the cell's own border, recoloured as the core draws it); the other keeps heading for the last point the mouse gave it. Both cells
@@ -111,13 +114,15 @@ The loader (extension or userscript) hides agar.io's 404 page at `/late2016` and
 Install: open `https://raw.githubusercontent.com/melozito4/late2016agar/main/userscript/late2016agar.user.js`,
 then go to `https://agar.io/late2016`.
 
-The userscript carries `shim.js`; the static files come from jsDelivr at the tag in `userscript/config.json`.
+Always up to date: on every load (F5) the userscript reads `userscript/config.json` on the `main`
+branch (GitHub caches it for up to 5 minutes) and, when it names another release than the one the
+script carries, plays that release (its `shim.js` and files from jsDelivr). If GitHub doesn't answer
+within 2.5 s, it plays the release it carries. Tampermonkey only needs to update the script itself
+when the loader changes (through `@updateURL`).
 
-Releasing an update:
-- **Shim change only:** bump `version` in `manifest.json`, `node tools/build-userscript.js`, commit and push.
-  Tampermonkey picks up the new version through `@updateURL`.
-- **Change to the files in `site/`:** also create a new tag, put it in `assets` in `config.json`
-  and rebuild. jsDelivr caches tags permanently, so each version points at its own files.
+Releasing an update: bump `version` in `manifest.json` (and `CFG.version` in `shim.js`), put the new
+tag in `assets` in `config.json`, `node tools/build-userscript.js`, commit, tag (`vX.Y.Z`) and push
+`main` and the tag. jsDelivr caches tags permanently, so each version points at its own files.
 
 If the extension is also installed, disable one of the two: both act on `agar.io/late2016`.
 

@@ -119,7 +119,10 @@ function rot(e) {
 ## 11. Outras diferenças encontradas a jogar
 
 - O servidor nunca manda o nome da tua própria célula; o shim acrescenta-o.
-- `ext & 0x04` só aparece na tua célula: os 4 bytes são o teu player id.
+- `ext & 0x04`: os 4 bytes são o player id do dono da célula. Em FFA só se viu na tua célula, mas
+  numa party vem nas células de todos os jogadores: o nosso player id só se tira das nossas células
+  (antes, o de outro jogador passava por nosso e o leaderboard mostrava-o com o nosso nome). Nas
+  outras células, o nome + player id servem para dar nome às entradas do leaderboard que só têm id.
 - `50` (pie de Teams): 7 bytes por equipa (f32 + 3), o core de 2016 lê só o f32.
 - `103`, `161`, `242`, `69`: descartados.
 
@@ -127,7 +130,9 @@ function rot(e) {
   um id: o core pinta a entrada (vermelho; rosa no tema do shim) quando `flags & 1`. O shim escreve 1
   nas entradas nossas (flag 0x08 do `53`, o nosso player id ou, em multibox, o player id da outra
   ligação) e 0 nas outras.
-- `54` (servidores de party): a mesma lista do `53`, mas depois de 2 bytes a mais (`01 00`). Lido a
+- `54` (servidores de party): a mesma lista do `53`, mas depois de 2 bytes a mais (`01 00`, `00 00`,
+  `02 00` vistos: u16, significado por confirmar). Flags vistas: 0x08 = eu (sem nome nem id),
+  0x10 = amigo (o outro jogador do multibox, com nome e id). Lido a
   partir do byte 1, dava duas entradas vazias no topo e empurrava todos (e a nossa, a vermelho) dois
   lugares para baixo.
 - Nomes: o core de 2016 trata UTF-8 de 4 bytes (emoji) tanto no envio (`00 nick\0`) como no desenho.
