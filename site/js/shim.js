@@ -421,9 +421,16 @@
       if (fl & 0x04) { if (r.left() < 4) break; id = r.u32(); }
       // us: flagged 0x08, or (seen on today's servers) just our player id (ext & 0x04 bytes on our cells)
       var me = (fl & 0x08) || (id && this.playerId && id === this.playerId);
-      if (me) { fl |= 0x08; name = utf8enc ? utf8enc.encode(this.nick) : []; id = this.ownIds[this.ownIds.length - 1] || 1; }
-      else if (fl & 0x04) {
+      if (me) {
+        // the core draws red an id it has as one of our live cells (multibox: maybe under the
+        // other connection's id, hence lbOwnId)
+        fl |= 0x08; name = utf8enc ? utf8enc.encode(this.nick) : [];
+        id = (this.lbOwnId && this.lbOwnId()) || this.ownIds[this.ownIds.length - 1] || 1;
+      } else if (fl & 0x04) {
         if (name) this.lbNames[id] = name; else name = this.lbNames[id];
+        // multibox: the other connection's player is us too (its server flags it, this one doesn't)
+        var other = this.lbOtherId && this.lbOtherId(id);
+        if (other) { fl |= 0x08; id = other; }
       }
       entries.push({ id: id, name: name || new Uint8Array(0), me: !!(fl & 0x08) });
     }
@@ -603,7 +610,7 @@
   // produces for the core (2016 format). Multibox uses it to hand the core the other
   // connection's world in one go when switching cells (the core only gets full cell data -
   // colour, skin, name - the first time it sees a cell).
-  function World() { this.reset(); this.border = null; this.board = null; this.teams = null; }
+  function World() { this.reset(); this.border = null; this.board = null; this.teams = null; this.tick = 0; }
   World.prototype.reset = function () { this.cells = {}; };
   World.prototype.apply = function (u8) {
     var op = u8[0];
@@ -612,6 +619,7 @@
     if (op === 49) { this.board = new Uint8Array(u8); return; }
     if (op === 50) { this.teams = new Uint8Array(u8); return; }
     if (op !== 16) return;
+    var tick = ++this.tick; // c.t: the last update a cell was in (findGhosts spots frozen ones)
     var r = new Reader(u8, 1), dv = r.v, cells = this.cells;
     var eat = r.u16();
     for (var i = 0; i < eat; i++) { r.p += 4; delete cells[r.u32()]; }
@@ -619,7 +627,7 @@
       var id = r.u32(); if (!id) break;
       var c = cells[id] || (cells[id] = { flags: 0, rgb: null, skin: null, name: null });
       // the two updates before this one (multibox matches cells across connections by tick)
-      c.ppx = c.px; c.ppy = c.py; c.px = c.x; c.py = c.y;
+      c.ppx = c.px; c.ppy = c.py; c.px = c.x; c.py = c.y; c.t = tick;
       c.x = dv.getInt32(r.p, true); c.y = dv.getInt32(r.p + 4, true); c.size = dv.getUint16(r.p + 8, true);
       r.p += 10;
       var fl = r.u8();
@@ -863,19 +871,35 @@
   // told they're gone. An id it has as ours that is no longer ours on either connection, or that no
   // connection shows any more, gets no updates: it stays frozen where it was and drags the camera
   // (a small leftover of a split). After a second like that it's removed from the core.
-  // coreOwn: id -> 1 (what the core has as ours); since: id -> when it was first seen orphaned.
-  // Returns the ids to remove (and forgets them in coreOwn).
-  function findGhosts(coreOwn, since, boxes, now) {
-    var own = {}, seen = {}, out = [], id;
+  // Also frozen: one of our pieces (not a connection's biggest cell) that hasn't been in an update
+  // for 50 ticks (2 s) while that connection's other cells were in the last 5: the server no longer
+  // has it, even if a removal got lost somewhere. Removed right away.
+  // coreOwn: id -> 1 (what the core has as ours); since: id -> when it was first seen orphaned;
+  // why (optional): id -> reason, for the log. Returns the ids to remove (and forgets them in coreOwn).
+  function findGhosts(coreOwn, since, boxes, now, why) {
+    var own = {}, seen = {}, frozen = {}, out = [], id;
+    why = why || {};
     boxes.forEach(function (b) {
       if (!b) return;
-      b.own().forEach(function (o) { own[o] = 1; });
-      for (var c in b.world.cells) seen[c] = 1;
+      var mine = b.own(), cells = b.world.cells, newest = -1, biggest = null;
+      mine.forEach(function (o) {
+        own[o] = 1;
+        var c = cells[o];
+        if (!c) return;
+        if (c.t > newest) newest = c.t;
+        if (!biggest || c.size > biggest.size) biggest = c;
+      });
+      for (var c in cells) seen[c] = 1;
+      if (newest >= 0 && b.world.tick - newest <= 5) mine.forEach(function (o) {
+        var c = cells[o];
+        if (c && c !== biggest && c.t !== undefined && newest - c.t >= 50) frozen[o] = 1;
+      });
     });
     for (id in coreOwn) {
+      if (frozen[id]) { why[id] = "frozen"; out.push(+id); delete since[id]; delete coreOwn[id]; continue; }
       if (own[id] && seen[id]) { delete since[id]; continue; }
       if (since[id] === undefined) { since[id] = now; continue; }
-      if (now - since[id] >= 1000) { out.push(+id); delete since[id]; delete coreOwn[id]; }
+      if (now - since[id] >= 1000) { why[id] = own[id] ? "not shown" : "not ours"; out.push(+id); delete since[id]; delete coreOwn[id]; }
     }
     for (id in since) if (!coreOwn[id]) delete since[id];
     return out;
@@ -1966,6 +1990,14 @@
     var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false, ids: { alias: {}, claimed: {} } };
     // our cells as the core knows them (ids may be the other connection's, see aliasIds)
     box.own = function () { return t.ownIds.map(function (id) { var c = box.ids.alias[id]; return c === undefined ? id : c; }); };
+    // leaderboard: our entry under an id the core has as ours, and the other cell's player as ours too
+    t.lbOwnId = function () { var o = box.own(); return o[o.length - 1] || 0; };
+    t.lbOtherId = function (pid) {
+      var ob = self.boxes[1 - idx];
+      if (!ob || !ob.t.playerId || ob.t.playerId !== pid) return 0;
+      var o = ob.own();
+      return o[o.length - 1] || 0;
+    };
     t.normalize = true; // both connections in one frame (see Translator.normalize)
     t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
     t.onCell = onCell;
@@ -1993,10 +2025,26 @@
           var now = Date.now();
           if (merged && now - (self._ghostAt || 0) >= 250) {
             self._ghostAt = now;
-            self._dropFromCore(findGhosts(self.coreOwn, self.ghostSince || (self.ghostSince = {}), self.boxes, now), true);
+            var why = {}, ghosts = findGhosts(self.coreOwn || {}, self.ghostSince || (self.ghostSince = {}), self.boxes, now, why);
+            if (ghosts.length) {
+              ghosts.forEach(function (g) {
+                var where = self.boxes.map(function (bx, i) {
+                  var c = bx && bx.world.cells[g];
+                  return "c" + (i + 1) + (c ? "[size " + c.size + ", " + (bx.world.tick - c.t) + " ticks ago" + (bx.own().indexOf(g) >= 0 ? ", ours" : "") + "]" : "[-]");
+                }).join(" ");
+                log("multibox: ghost", g, why[g], where);
+              });
+              self._dropFromCore(ghosts, true);
+            }
           }
         }
-        else if (op === 32 || op === 20) self._toCore(b);           // our cells, from either connection
+        else if (op === 32) self._toCore(b);                        // our cells, from either connection
+        else if (op === 20) {
+          // "clear our cells" (sent on respawn): the core clears them all, the other connection's
+          // come straight back
+          self._toCore(b);
+          if (merged) other.own().forEach(function (oid) { self._toCore(new Writer().u8(32).u32(oid).out()); });
+        }
         else if (op === 18) { if (merged) self._resetMerged(idx); else self._toCore(b); }
         else if (op === 64) { if (!merged || idx === 0) self._toCore(b); } // same border for both
         else if (self.active === idx || !merged) self._toCore(b);  // leaderboard, teams, camera: the played cell's
@@ -2462,19 +2510,28 @@
   try { var savedKeys = JSON.parse(localStorage.getItem(KEYS_KEY) || "null"); if (savedKeys) for (var kk in keys) if (savedKeys[kk]) keys[kk] = savedKeys[kk]; } catch (e) {}
   var SPLIT_GAP = 40;  // ms between splits: one per server tick, so every split lands
   var FEED_GAP = 25;   // ms between ejects while the macro key is held
+  var FEED_HOLD = 200; // ms the macro key has to be held before it feeds on its own
   (function () {
-    var feedTimer = null, held = {};
+    var feedTimer = null, feedDelay = null, held = {};
     function playing() {
       var t = document.activeElement;
       if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return false;
       return !!(window.core && window.MC && MC.isInGame && MC.isInGame());
     }
+    // with multibox, every split of the macro goes to the cell that was played when it started
+    // (through core.split() a Tab in between sent the rest to the other cell)
     function splits(n) {
+      var s = state.socket, target = s && s.boxes && s.boxes[1] ? s.boxes[s.active] : null;
       for (var i = 0; i < n; i++) (function (i) {
-        setTimeout(function () { try { window.core.split(); } catch (e) {} }, i * SPLIT_GAP);
+        setTimeout(function () {
+          try { if (target) s._sendTo(target, new Uint8Array([17])); else window.core.split(); } catch (e) {}
+        }, i * SPLIT_GAP);
       })(i);
     }
-    function stopFeed() { if (feedTimer) { clearInterval(feedTimer); feedTimer = null; } }
+    function stopFeed() {
+      if (feedTimer) { clearInterval(feedTimer); feedTimer = null; }
+      if (feedDelay) { clearTimeout(feedDelay); feedDelay = null; }
+    }
     window.addEventListener("keydown", function (e) {
       if (e.code !== keys.macro && e.code !== keys.double && e.code !== keys.quad && e.code !== keys.swap) return;
       if (!playing()) return;
@@ -2484,9 +2541,13 @@
       held[e.code] = true;
       if (e.code === keys.swap) { stopFeed(); multibox.swap(); return; }
       if (e.code === keys.macro) {
+        // a tap is one W; held past FEED_HOLD, it feeds every FEED_GAP ms
         try { window.core.eject(); } catch (err) {}
         stopFeed();
-        feedTimer = setInterval(function () { try { window.core.eject(); } catch (err) {} }, FEED_GAP);
+        feedDelay = setTimeout(function () {
+          feedDelay = null;
+          feedTimer = setInterval(function () { try { window.core.eject(); } catch (err) {} }, FEED_GAP);
+        }, FEED_HOLD);
       } else splits(e.code === keys.double ? 2 : 4);
     }, true);
     window.addEventListener("keyup", function (e) {

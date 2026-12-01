@@ -527,3 +527,33 @@ test("the version shown in game matches manifest.json", () => {
   const m = JSON.parse(require("fs").readFileSync(require("path").join(__dirname, "..", "manifest.json"), "utf8"));
   assert.strictEqual(L.CFG.version, m.version);
 });
+
+test("multibox leaderboard: the other connection's player is drawn as ours, with ids the core knows", () => {
+  const t = new L.Translator("x");
+  t.ready = true; t.nick = "me"; t.ownIds = [5]; t.playerId = 45000;
+  t.lbOwnId = () => 777;                                   // our cell under the other connection's id
+  t.lbOtherId = (pid) => (pid === 45099 ? 888 : 0);       // the other connection's player
+  const enc = (s) => [...Buffer.from(s, "utf8")];
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  const lb = t._leaderboard(Uint8Array.from([53, 0x06, ...enc("cell two"), 0, ...u32(45099), 0x08, 0x06, ...enc("x"), 0, ...u32(1)]));
+  const dv = new DataView(lb.buffer);
+  assert.strictEqual(dv.getUint32(1, true), 3);
+  assert.strictEqual(dv.getUint32(5, true), 888);          // 1. the other cell: ours
+  const second = 5 + 4 + Buffer.byteLength("cell two") + 1;
+  assert.strictEqual(dv.getUint32(second, true), 777);     // 2. this cell: ours, core's id
+  assert.strictEqual(dv.getUint32(second + 4 + 3, true), 0); // 3. a stranger
+});
+
+test("multibox: a piece of ours frozen for 2 s while our other cells move is a ghost (never the biggest)", () => {
+  const a = box([1, 2]);
+  a.world.apply(cellPacket([[1, 0, 0, 120], [2, 300, 0, 30]]));
+  for (let n = 0; n < 55; n++) a.world.apply(cellPacket([[1, n, 0, 120]])); // only the big one moves
+  const co = { 1: 1, 2: 1 }, why = {};
+  assert.deepStrictEqual(L.findGhosts(co, {}, [a, null], 0, why), [2]);
+  assert.strictEqual(why[2], "frozen");
+  // everything still (mouse on the cells): nothing is frozen
+  const b = box([3, 4]);
+  b.world.apply(cellPacket([[3, 0, 0, 120], [4, 300, 0, 30]]));
+  for (let n = 0; n < 55; n++) b.world.apply(cellPacket([]));
+  assert.deepStrictEqual(L.findGhosts({ 3: 1, 4: 1 }, {}, [b, null], 0), []);
+});
