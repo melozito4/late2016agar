@@ -1326,14 +1326,23 @@
   // - User_info field 8 (2016 questsCompleted, today a message), Login_response realm (Google 3 vs 4)
   // - wallet updates arrive as type 75 today, 77 in 2016
   // Login and pings stay with the shim (today's Login_request is different and already handled).
+  //
+  // Multibox: the same UI serves the second cell's account. While its shop is open for that account
+  // (see useAccount), the UI is given that account's login and what happened to it since, and what
+  // the UI sends goes to the second connection; when the shop closes, the first account is given
+  // back the same way. Messages for the account the UI isn't showing are kept for then.
   var ui2016 = api.ui2016 = (function () {
     var lastLogin = null, deliverTimer = null, timedTimer = null;
+    var target = 1, logins = { 1: null, 2: null }, providers = { 1: null, 2: null }, history = { 1: [], 2: [] };
+    var link2 = { send: null, user: null }; // set by the multibox module
+    var REPLAY = { 75: 1, 81: 1, 111: 1, 113: 1 }; // what changes an account after its login
+    function userOf(acc) { return acc === 2 ? (link2.user && link2.user()) : acct.user; }
 
     // Free coins: the 2016 dialog shows "Processing transaction..." until a 111 comes back. If the
     // server doesn't answer (it happens on today's site too), the dialog gets one after 6 s with the
     // timer the shim knows (at least a minute), so it can be closed and tried again.
     function hourlyLeft() {
-      var u = acct.user;
+      var u = userOf(target);
       if (!u || !u.timed || u.timed.hourlyBonus == null) return 0;
       return Math.max(0, Math.round(u.timed.hourlyBonus - (Date.now() - (u.timedAt || Date.now())) / 1000));
     }
@@ -1366,7 +1375,7 @@
     // "productUpdates" hold User_data_update: 20 = product, 10 = XP/level)
     function productUpdate(b) {
       var p = pbDecode(b), item = p[2] && p[2][0] instanceof Uint8Array ? Account.walletItem(p[2][0]) : { productId: "", amount: 0 };
-      var u = acct.user, before = u && u.wallet && u.wallet[item.productId] || 0;
+      var u = userOf(target), before = u && u.wallet && u.wallet[item.productId] || 0;
       if (DEBUG) log("product update", JSON.stringify(Object.keys(p)), item.productId, item.amount);
       return [[1, "v", 20], [20, "m", [[1, "v", p[1] ? p[1][0] : 0], [2, "s", item.productId], [3, "v", item.amount],
         [4, "v", item.amount - before], [5, "v", 0]]]];
@@ -1379,7 +1388,7 @@
       var v = function (o, n, d) { return o[n] ? o[n][0] : d; };
       var userInfo = [[1, "s", pbStr(v(ui, 1))], [2, "s", pbStr(v(ui, 2))], [3, "v", v(ui, 3, 0)], [4, "v", v(ui, 4, 1)],
         [5, "v", 0], [6, "v", 1], [7, "v", 0], [8, "v", 0]];
-      return [[1, "v", acct.provider === "google" ? 3 : 2], [3, "v", 0], [5, "v", Number(cid) || 0],
+      return [[1, "v", (target === 2 ? providers[2] : acct.provider) === "google" ? 3 : 2], [3, "v", 0], [5, "v", Number(cid) || 0],
         [6, "m", [[1, "s", ""], [2, "v", 0], [3, "v", 0]]],
         [7, "m", userInfo],
         [8, "b", lr[8] ? lr[8][0] : new Uint8Array(0)]]
@@ -1388,7 +1397,7 @@
     }
 
     // the UI needs its own config loaded before it can take the user: retry until it says logged in
-    function deliverLogin() {
+    function deliverLogin(then) {
       clearTimeout(deliverTimer);
       if (!lastLogin) return;
       var tries = 0;
@@ -1397,19 +1406,45 @@
           if (!lastLogin) return;
           var ok = false;
           try { ok = deliver(11, loginResponse(lastLogin, cid)) && window.MC.isUserLoggedIn && window.MC.isUserLoggedIn(); } catch (e) { log("2016 login", e); }
-          if (ok) { log("2016 UI logged in"); return; }
+          if (ok) {
+            log("2016 UI logged in" + (target === 2 ? " (cell 2's account)" : ""));
+            // what changed since the login (coins, skin, boosts, timers)
+            history[target].forEach(function (h) { try { apply(h[0], h[1]); } catch (e) {} });
+            if (then) then();
+            return;
+          }
           if (++tries < 30) deliverTimer = setTimeout(attempt, 1000);
         });
       })();
     }
 
-    function fromServer(type, req) {
+    // acc: 1 (the first cell's account, the default) or 2
+    function fromServer(type, req, acc) {
+      acc = acc || 1;
+      if (type === 11) {
+        var b = req[11] && req[11][0];
+        logins[acc] = b ? pbDecode(b) : null;
+        history[acc] = [];
+        if (acc === target) { lastLogin = logins[acc]; deliverLogin(); }
+        return;
+      }
+      if (REPLAY[type]) { history[acc].push([type, req]); if (history[acc].length > 300) history[acc].shift(); }
+      if (acc === target) apply(type, req);
+    }
+    // the UI shows the given account's data and talks to its connection (then: once it has it)
+    function useAccount(acc, provider, then) {
+      if (acc === 2) providers[2] = provider;
+      if (acc === target) { if (then) then(); return; }
+      if (!logins[acc]) return;
+      target = acc;
+      lastLogin = logins[acc];
+      log("2016 UI: now cell " + acc + "'s account");
+      deliverLogin(then);
+    }
+
+    function apply(type, req) {
       var b = req[type] && req[type][0];
       switch (type) {
-        case 11:
-          lastLogin = b ? pbDecode(b) : null;
-          deliverLogin();
-          return;
         case 75: // Wallet_updates{2 repeated Product_update}
           if (b) deliver(77, [[1, "s", "web"]].concat(list(pbDecode(b)[2], productUpdate, 2)));
           return;
@@ -1477,14 +1512,17 @@
         if (type === 10 || type === 30 || type === 31) return; // login and pings: done by the shim
         log("2016 UI ->", type);
         if (type === 110) awaitTimed();
-        if (!sendAccount(u8)) log("2016 UI message dropped (not connected)", type);
+        var sent = target === 2 ? !!(link2.send && link2.send(u8)) : sendAccount(u8);
+        if (!sent) log("2016 UI message dropped (not connected)", type);
       };
       core.proxyMobileData.__late = true;
     }
 
-    function logout() { lastLogin = null; clearTimeout(deliverTimer); }
+    function logout() { lastLogin = logins[1] = null; history[1] = []; target = 1; clearTimeout(deliverTimer); }
+    function logout2() { logins[2] = null; history[2] = []; if (target === 2) { target = 1; lastLogin = logins[1]; deliverLogin(); } }
 
-    return { fromServer: fromServer, hookCore: hookCore, logout: logout, loginResponse: loginResponse, deliver: deliver };
+    return { fromServer: fromServer, hookCore: hookCore, logout: logout, logout2: logout2, loginResponse: loginResponse, deliver: deliver,
+      useAccount: useAccount, link2: link2, target: function () { return target; }, hasLogin: function (acc) { return !!logins[acc]; } };
   })();
 
   // an account's data kept up to date from its server's messages (the second cell's account uses
@@ -2334,6 +2372,7 @@
         Account.openEnvelope(payload, inflate).then(function (req) {
           if (!req || !req[1]) return;
           var type = req[1][0];
+          if (type !== 30 && type !== 20) try { ui2016.fromServer(type, req, 2); } catch (e) { console.warn("[late2016] 2016 UI bridge (cell 2)", type, e); }
           if (type === 30 && req[30]) {
             var ping = pbDecode(req[30][0]);
             if (box.ws.readyState === 1) box.ws.send(box.t.sendApp(Account.pong(ping[1] ? ping[1][0] : 0)));
@@ -2417,6 +2456,25 @@
       return true;
     }
     function who2() { return user2 && !kicked2 ? { u: user2, send: send2, after: renderPanel2, label: user2.name || "cell 2" } : null; }
+    // the 2016 shop for the second account: the same button of the first account's panel, with the
+    // UI switched to the second account until the shop closes (the shim's menu if the 2016 UI can't)
+    ui2016.link2.send = send2;
+    ui2016.link2.user = function () { return user2; };
+    var shopOpen = false, switchBack = null;
+    window.__lateShop = function (open) {
+      shopOpen = open;
+      if (open) { clearTimeout(switchBack); return; }
+      if (ui2016.target() === 2) ui2016.useAccount(1, null, function () { if (acct.user) showProfile(acct.user); menu.update(); });
+    };
+    function shop2(button, w, fallback) {
+      var $ = window.jQuery;
+      var ready = $ && ui2016.hasLogin(2) && ui2016.hasLogin(1) && ui2016Active() && $(button).length;
+      if (!ready) { fallback(w); return; }
+      ui2016.useAccount(2, cfg.account, function () { $(button).first().trigger("click"); });
+      // the UI didn't take it or the shop didn't open: back to the first account
+      clearTimeout(switchBack);
+      switchBack = setTimeout(function () { if (!shopOpen && ui2016.target() === 2) window.__lateShop(false); }, 8000);
+    }
     function buildPanel2() {
       var left = document.getElementById("leftPanel");
       if (!left || panel2) return;
@@ -2452,10 +2510,10 @@
       pic.addEventListener("error", function () { if (pic.getAttribute("src") !== "mc/img/profilepic_guest.png") pic.src = "mc/img/profilepic_guest.png"; });
       var on = function (sel, fn) { panel2.querySelector(sel).addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); var w = who2(); if (w) fn(w); }); };
       on(".late2-free", function (w) { menu.claimFreeCoins(w); });
-      on(".late2-shop", function (w) { menu.openSkins(w); });
-      on(".late2-skin", function (w) { menu.openSkins(w); });
-      on(".late2-xpboost", function (w) { menu.openBoosts(w); });
-      on(".late2-massboost", function (w) { menu.openBoosts(w); });
+      on(".late2-shop", function (w) { shop2("#openShopBtn", w, menu.openSkins); });
+      on(".late2-skin", function (w) { shop2("#skinButton", w, menu.openSkins); });
+      on(".late2-xpboost", function (w) { shop2("#boostButton", w, menu.openBoosts); });
+      on(".late2-massboost", function (w) { shop2("#massButton", w, menu.openBoosts); });
       on(".late2-pic", function (w) { menu.openStats(w); });
       on(".late2-name", function (w) { menu.openStats(w); });
       var css = document.createElement("style");
@@ -2567,7 +2625,7 @@
       cfg.on = !!on;
       save();
       var s = state.socket;
-      if (changedAccount || force) { token2 = null; kicked2 = false; refused2 = null; user2 = null; }
+      if (changedAccount || force) { token2 = null; kicked2 = false; refused2 = null; user2 = null; ui2016.logout2(); }
       if (cfg.account !== "guest" && !token2) {
         getToken(!!interactive).then(function (tk) {
           token2 = tk;
