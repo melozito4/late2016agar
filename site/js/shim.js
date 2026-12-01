@@ -2579,7 +2579,7 @@
     // (moveTo/lineTo, then fill) in map units; a path whose centre and radius match one of the
     // played cells (from its connection's world) is kept and stroked in pink at the end of the
     // frame, over skins and names. Off without multibox.
-    var RING = "#ff4fb4", targets = null, rings = [], pts = new Float64Array(8192), npts = 0;
+    var RING = "#ff4fb4", targets = null, pts = new Float64Array(8192), npts = 0;
     var bx0, by0, bx1, by1;
     function ringHooks(ctx) {
       var bp = ctx.beginPath, mt = ctx.moveTo, lt = ctx.lineTo, fl = ctx.fill;
@@ -2591,17 +2591,16 @@
       ctx.moveTo = function (x, y) { if (targets) point(x, y); return mt.call(ctx, x, y); };
       ctx.lineTo = function (x, y) { if (targets) point(x, y); return lt.call(ctx, x, y); };
       ctx.fill = function () {
+        // each played cell keeps the closest path of the frame (zoomed out the core draws cells
+        // with few points and a bit smaller, and food or a neighbour must not take the border)
         if (targets && npts >= 8) {
           var cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, r = (bx1 - bx0) / 2;
-          if (DEBUG) { var dbg = fps.ringDebug || (fps.ringDebug = {}); dbg.fills = (dbg.fills || 0) + 1; dbg.last = [Math.round(cx), Math.round(cy), Math.round(r), npts / 2]; dbg.target = targets[0] && [targets[0].x, targets[0].y, targets[0].r]; }
           for (var i = 0; i < targets.length; i++) {
             var tg = targets[i];
-            if (DEBUG) { var dd = Math.abs(cx - tg.x) + Math.abs(cy - tg.y); if (!dbg.best || dd < dbg.best[0]) dbg.best = [Math.round(dd), Math.round(r), tg.r, npts / 2]; }
-            if (tg.done || Math.abs(r - tg.r) > tg.r * 0.35 + 4) continue;
-            if (Math.abs(cx - tg.x) + Math.abs(cy - tg.y) > Math.max(tg.r * 0.6, 60)) continue;
-            tg.done = true;
-            rings.push({ m: ctx.getTransform(), p: pts.slice(0, npts), w: Math.max(5, tg.r * 0.05) });
-            break;
+            if (r < tg.r * 0.5 - 2 || r > tg.r * 1.6 + 4) continue;
+            var d = Math.abs(cx - tg.x) + Math.abs(cy - tg.y);
+            if (d > Math.max(tg.r, 60) || (tg.best && d >= tg.best.d)) continue;
+            tg.best = { d: d, m: ctx.getTransform(), p: pts.slice(0, npts), w: Math.max(5, tg.r * 0.05) };
           }
         }
         return fl.apply(ctx, arguments);
@@ -2613,12 +2612,13 @@
       var s = state.socket, box = s && s.boxes && s.boxes[1] && s.boxes[s.active];
       if (!box) return null;
       var out = [];
-      box.own().forEach(function (id) { var c = box.world.cells[id]; if (c) out.push({ x: c.x, y: c.y, r: c.size, done: false }); });
+      box.own().forEach(function (id) { var c = box.world.cells[id]; if (c) out.push({ x: c.x, y: c.y, r: c.size, best: null }); });
       return out.length ? out : null;
     }
-    function drawRings(ctx) {
+    function drawRings(ctx, list) {
+      var rings = list.map(function (tg) { return tg.best; }).filter(Boolean);
       fps.rings = rings.length; // borders in the last frame (tests / late_debug)
-      if (!rings.length || !ctx.__ring) { rings = []; return; }
+      if (!rings.length || !ctx.__ring) return;
       var h = ctx.__ring;
       ctx.save();
       ctx.strokeStyle = RING;
@@ -2634,7 +2634,6 @@
         ctx.stroke();
       }
       ctx.restore();
-      rings = [];
     }
     function syncBack() {
       if (back.width !== front.width) back.width = front.width;
@@ -2653,7 +2652,7 @@
       fps.frames++;
       targets = back ? ringTargets() : null;
       cb(t);
-      if (targets) { targets = null; drawRings(back.getContext("2d")); }
+      if (targets) { var list = targets; targets = null; drawRings(back.getContext("2d"), list); }
       dirty = true;
     }
     (function presentLoop() { present(); rAF(presentLoop); })();
