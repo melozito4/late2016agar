@@ -973,6 +973,7 @@
       var reg = core.registerSkin;
       core.registerSkin = function (name, regName, url, flags, color) {
         if (typeof url === "string" && url.indexOf(CONFIG_BASE) === 0) {
+          if (/uses_spine/.test(url)) return; // animated skin: no still image to draw
           var file = url.slice(url.lastIndexOf("/") + 1), plain = file.replace(/_hi(\.[A-Za-z0-9]+)$/, "$1");
           var base = skins.manifest && skins.manifest[plain];
           if (base) url = CONFIG_BASE + base + "/" + plain;
