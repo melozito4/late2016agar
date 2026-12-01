@@ -2357,6 +2357,10 @@
     var spawnPacket = null, token2 = null, user2 = null, kicked2 = false, refused2 = null, indicator = null;
 
     function save() { try { localStorage.setItem(MB_KEY, JSON.stringify(cfg)); } catch (e) {} }
+    // only in a party: in the public modes (FFA, Teams, Experimental) multibox stays off, whatever
+    // the setting says (no second connection, Tab is Tab)
+    function inParty() { return state.mode === ":party" && !!state.partyToken; }
+    function active() { return cfg.on && inParty(); }
     function sock() { var s = state.socket; return s && s.readyState === 1 ? s : null; }
     function alive(box) { return !!(box && box.t.ownIds.length); }
 
@@ -2425,7 +2429,7 @@
     }
 
     function attach(s) {
-      if (!cfg.on || s.boxes[1] || s.readyState !== 1) return;
+      if (!active() || s.boxes[1] || s.readyState !== 1) return;
       var box = s._box(1, null, function (t, res) {
         if (token2 && !kicked2 && !refused2) { res.toServer.push(t.sendApp(Account.loginRequest(cfg.account, token2))); log("cell 2 login sent (" + cfg.account + ")"); }
       });
@@ -2454,14 +2458,14 @@
     // the played cell died, the other lives: play on with the other one
     function onDeath(s, idx) {
       var other = s.boxes[1 - idx];
-      if (!cfg.on || !alive(other)) return false;
+      if (!active() || !alive(other)) return false;
       s.switchTo(1 - idx);
       return true;
     }
 
     // Tab: control the other cell; a dead one spawns now (cell 2 only ever spawns here)
     function swap() {
-      var s = sock(); if (!s || !cfg.on) return;
+      var s = sock(); if (!s || !active()) return;
       var other = s.boxes[1 - s.active];
       if (!other) return;
       if (!alive(other)) {
@@ -2584,7 +2588,7 @@
     function coins(n) { return String(n || 0).replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
     function renderPanel2() {
       buildPanel2();
-      var w = who2(), show = !!(cfg.on && w);
+      var w = who2(), show = !!(active() && w);
       document.documentElement.classList.toggle("late-two", show);
       if (!show || !panel2) return;
       var u = w.u, q = function (s) { return panel2.querySelector(s); };
@@ -2619,7 +2623,7 @@
     // the cell nobody controls keeps heading for the last point the mouse gave it (resent now and
     // then, in case the server only keeps a target for a while)
     setInterval(function () {
-      var s = sock(); if (!s || !cfg.on) return;
+      var s = sock(); if (!s || !active()) return;
       for (var i = 0; i < 2; i++) {
         var box = s.boxes[i];
         if (!box || i === s.active || !alive(box) || !box.lastMouse) continue;
@@ -2632,7 +2636,7 @@
       var s = state.socket;
       var a = (s && s.active) || 0;
       var who = a === 1 ? (user2 && !kicked2 ? user2.name : "guest") : (acct.user && !acct.kicked ? acct.user.name : "guest");
-      indicator.style.display = cfg.on ? "" : "none";
+      indicator.style.display = active() ? "" : "none";
       indicator.textContent = "Cell " + (a + 1) + "/2 · " + who;
       var st = document.getElementById("lateMultiboxStatus");
       if (st) st.textContent = cfg.account === "guest" ? "" : refused2 ? "refused by agar.io: " + refused2 : kicked2 ? "logged in elsewhere" :
@@ -2664,13 +2668,13 @@
         });
       }
       if (!s) { updateIndicator(); return; }
-      if (cfg.on && !s.boxes[1]) attach(s);
-      else if (!cfg.on && s.boxes[1]) s._closeBox(1);
+      if (active() && !s.boxes[1]) attach(s);
+      else if (!active() && s.boxes[1]) s._closeBox(1);
       else if (changedAccount && s.boxes[1]) { s._closeBox(1); attach(s); } // a new connection logs in with the new account
       updateIndicator();
     }
 
-    return { cfg: cfg, attach: attach, onSpawn: onSpawn, onDeath: onDeath, onSwitch: onSwitch, swap: swap, set: set,
+    return { cfg: cfg, active: active, attach: attach, onSpawn: onSpawn, onDeath: onDeath, onSwitch: onSwitch, swap: swap, set: set,
       user2: function () { return user2; },
       // tests: the second account's column with made-up data (nothing is sent)
       testUser2: function (u) { user2 = u; renderPanel2(); } };
@@ -2813,7 +2817,7 @@
       ctx.lineTo = function (x, y) { if (targets) point(x, y); return lt.call(ctx, x, y); };
       ctx.fill = function () {
         // the first fill after a save() is a cell's border polygon
-        if (targets && fills++ === 0 && npts >= 8) {
+        if (targets && fills++ === 0 && npts >= 5) {
           var r = (bx1 - bx0) / 2, cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, c = ringCell(cx, cy, r);
           if (c) {
             matched++;
@@ -2973,7 +2977,6 @@
   try { var savedKeys = JSON.parse(localStorage.getItem(KEYS_KEY) || "null"); if (savedKeys) for (var kk in keys) if (savedKeys[kk]) keys[kk] = savedKeys[kk]; } catch (e) {}
   var SPLIT_GAP = 40;  // ms between splits: one per server tick, so every split lands
   var FEED_GAP = 25;   // ms between ejects while the macro key is held
-  var FEED_HOLD = 300; // ms the macro key has to be held before it feeds on its own
   (function () {
     var feedTimer = null, feedDelay = null, held = {};
     function playing() {
@@ -2998,19 +3001,16 @@
     window.addEventListener("keydown", function (e) {
       if (e.code !== keys.macro && e.code !== keys.double && e.code !== keys.quad && e.code !== keys.swap) return;
       if (!playing()) return;
-      if (e.code === keys.swap && !multibox.cfg.on) return; // Tab stays Tab without multibox
+      if (e.code === keys.swap && !multibox.active()) return; // Tab stays Tab without multibox (or outside a party)
       e.preventDefault(); e.stopImmediatePropagation();
       if (held[e.code]) return; // key repeat
       held[e.code] = true;
       if (e.code === keys.swap) { stopFeed(); multibox.swap(); return; }
       if (e.code === keys.macro) {
-        // a tap is one W; held past FEED_HOLD, it feeds every FEED_GAP ms
+        // feeds right away and every FEED_GAP ms while held
         try { window.core.eject(); } catch (err) {}
         stopFeed();
-        feedDelay = setTimeout(function () {
-          feedDelay = null;
-          feedTimer = setInterval(function () { try { window.core.eject(); } catch (err) {} }, FEED_GAP);
-        }, FEED_HOLD);
+        feedTimer = setInterval(function () { try { window.core.eject(); } catch (err) {} }, FEED_GAP);
       } else splits(e.code === keys.double ? 2 : 4);
     }, true);
     window.addEventListener("keyup", function (e) {
@@ -3067,7 +3067,7 @@
     var mb = document.createElement("div");
     mb.id = "late-multibox";
     mb.style.cssText = "width:100%;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;margin-top:4px;font-size:12px";
-    mb.innerHTML = '<label style="margin:0"><input type="checkbox" id="lateMultibox"> <span>Multibox</span></label>' +
+    mb.innerHTML = '<label style="margin:0"><input type="checkbox" id="lateMultibox"> <span>Multibox</span> <span style="opacity:.6">(party only)</span></label>' +
       '<select id="lateMultiboxAccount" class="form-control input-sm" style="width:auto;height:24px;padding:0 4px;font-size:12px">' +
       '<option value="guest">Cell 2: guest</option><option value="facebook">Cell 2: Facebook</option><option value="google">Cell 2: Google</option></select>' +
       '<button type="button" id="lateMultiboxLogin" class="btn btn-primary btn-xs" style="font-size:11px;padding:1px 6px">Login</button>' +

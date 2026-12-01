@@ -18,6 +18,9 @@ if (!assets || !/\/$/.test(assets)) {
   process.exit(1);
 }
 
+// config.json on the main branch (next to the published script) says which release is current
+const latestUrl = updateUrl ? updateUrl.replace(/[^/]+$/, "config.json") : "";
+const assetsPattern = "^https://cdn\\.jsdelivr\\.net/gh/melozito4/late2016agar@v[0-9.]+/site/$";
 const shim = fs.readFileSync(path.join(root, "site", "js", "shim.js"), "utf8");
 if (/<\/script/i.test(shim)) throw new Error("shim.js must not contain </script");
 
@@ -41,6 +44,11 @@ const body = `
   // translation (SHIM) is embedded below, so fixing it only needs a script update.
   var ASSETS = ${JSON.stringify(assets)};
   var SHIM = ${JSON.stringify(shim)};
+  // Always the latest release, on every load (F5): config.json on the main branch names the
+  // release's files on jsDelivr. When it names another release than the one this script carries,
+  // that release's shim.js and files are used; if it can't be read in time, the ones above.
+  var LATEST = ${JSON.stringify(latestUrl)};
+  var ASSETS_RE = ${JSON.stringify(assetsPattern)};
 
   var path = location.pathname.replace(/\\/+$/, "");
   if (path !== "/late2016") {
@@ -60,9 +68,26 @@ const body = `
   hide.textContent = "html{background:#fff!important}body{display:none!important}";
   (document.head || document.documentElement).appendChild(hide);
 
-  var htmlP = fetch(ASSETS + "index.html").then(function (r) {
-    if (!r.ok) throw new Error("index.html HTTP " + r.status);
-    return r.text();
+  function text(url) {
+    return fetch(url).then(function (r) { if (!r.ok) throw new Error(url + " HTTP " + r.status); return r.text(); });
+  }
+  function within(ms, p) {
+    return Promise.race([p, new Promise(function (res, rej) { setTimeout(function () { rej(new Error("timeout")); }, ms); })]);
+  }
+  var latestP = !LATEST ? Promise.resolve(null) :
+    within(2500, fetch(LATEST + "?t=" + Date.now(), { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }))
+      .then(function (j) {
+        var a = j && j.assets;
+        if (!a || a === ASSETS || !new RegExp(ASSETS_RE).test(a)) return null;
+        return within(4000, text(a + "js/shim.js")).then(function (shim) {
+          if (shim.toLowerCase().indexOf("</" + "script") >= 0) throw new Error("bad shim");
+          return { assets: a, shim: shim };
+        });
+      })
+      .catch(function (e) { console.warn("[late2016] latest release not loaded, using this script's", e); return null; });
+  var htmlP = latestP.then(function (l) {
+    var use = l || { assets: ASSETS, shim: SHIM };
+    return text(use.assets + "index.html").then(function (h) { return { use: use, html: h }; });
   });
   var loadedP = new Promise(function (res) {
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", res);
@@ -70,9 +95,10 @@ const body = `
   });
 
   Promise.all([htmlP, loadedP]).then(function (v) {
-    var html = v[0]
-      .replace('<base href="">', '<base href="' + ASSETS + '">')
-      .replace('<script src="js/shim.js"></script>', function () { return "<script>" + SHIM + "</script>"; });
+    var use = v[0].use;
+    var html = v[0].html
+      .replace('<base href="">', '<base href="' + use.assets + '">')
+      .replace('<script src="js/shim.js"></script>', function () { return "<script>" + use.shim + "</script>"; });
     var s = document.createElement("script");
     s.textContent = "document.open();document.write(" +
       JSON.stringify(html).replace(/<\\//g, "<\\\\/") + ");document.close();";
