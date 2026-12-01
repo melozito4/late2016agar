@@ -3228,7 +3228,7 @@
     if (!P) return;
     var sk = b.seek;
     if (!sk) {
-      sk = b.seek = { h: -1, since: 0, near: 0 };
+      sk = b.seek = { h: -1, since: 0, near: 0, wait: 0, tried: {} };
       s._sendTo(b, new Uint8Array([18])); // free roam
       log("frame: " + "searching for it in free roam");
     }
@@ -3240,9 +3240,18 @@
     var target = sk.h >= 0 ? xfInv(hyp(sk.h), P.x, P.y) : null;
     var cam = b.t.camRaw, close = !!(target && cam && Math.abs(cam[0] - target[0]) + Math.abs(cam[1] - target[1]) < 1200);
     if (close && !sk.near) sk.near = now;
-    // next guess: the camera got there and 1.5 s of food didn't match, or it never got there in 6 s
-    if (sk.h < 0 || (sk.near && now - sk.near > 1500) || now - sk.since > 6000) {
-      sk.h = (sk.h + 1) % XF_MATS.length; sk.since = now; sk.near = 0;
+    // next guess: the camera got there and 1.5 s of food didn't match, or it took far too long. The
+    // camera crosses ~500 units a second: the nearest guess not tried yet comes next.
+    if (sk.h < 0 || (sk.near && now - sk.near > 1500) || now - sk.since > sk.wait) {
+      if (sk.h >= 0) sk.tried[sk.h] = 1;
+      var best = -1, bestD = Infinity, from = cam || [cx, cy];
+      for (var h = 0; h < XF_MATS.length; h++) {
+        if (sk.tried[h]) continue;
+        var q = xfInv(hyp(h), P.x, P.y), d = Math.abs(q[0] - from[0]) + Math.abs(q[1] - from[1]);
+        if (d < bestD) { bestD = d; best = h; }
+      }
+      if (best < 0) { sk.tried = {}; best = 0; bestD = 14000; } // all tried: again
+      sk.h = best; sk.since = now; sk.near = 0; sk.wait = 4000 + bestD / 0.35;
       target = xfInv(hyp(sk.h), P.x, P.y);
     }
     var a = new Uint8Array(13), dv = new DataView(a.buffer);
