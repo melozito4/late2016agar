@@ -24,10 +24,11 @@ userscript or a Chrome extension (Manifest V3).
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
   smoother edges and text). The default is Retina (the screen's own resolution).
-- Uncapped frame rate by default (~1500 fps measured on a fast PC, with the 240 Hz screen still
+- Uncapped frame rate by default (measured on a fast PC: ~1900 fps spectating, ~3000 playing, with the 240 Hz screen still
   getting all its frames), with a small FPS counter in the top left corner. The settings, under the
   quality menu, also have 240, 500 and "screen (vsync)". The screen shows at most its refresh rate;
-  more frames only mean the frame it shows is newer.
+  more frames only mean the frame it shows is newer. The game draws into a canvas off screen
+  that is copied to the visible one once per refresh, and cells are drawn with at most 100 points.
 - The panel under the menu shows what 2016 showed with an adblocker ("a personal appeal from An
   Unnamed Cell", `blocker.png`): there are no ads.
 
