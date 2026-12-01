@@ -290,3 +290,16 @@ test("protobuf: negative int32 is a 10-byte varint", () => {
   assert.strictEqual(toHex(L.pbEncode([[4, "v", -5]])), "20fbffffffffffffffff01");
   assert.strictEqual(toHex(L.pbEncode([[4, "v", -1]])), "20ffffffffffffffffff01");
 });
+
+test("leaderboard 54 (party) has 2 more bytes before the 53 list", () => {
+  const t = new L.Translator("x");
+  t.ready = true; t.nick = "me"; t.ownIds = [77];
+  const enc = (s) => [...Buffer.from(s, "utf8")];
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  const lb = t._leaderboard(Uint8Array.from([54, 1, 0, 0x06, ...enc("land cruiser"), 0, ...u32(45031), 0x08, 0x06, ...enc("tired"), 0, ...u32(45099)]));
+  assertLeaderboard49(lb);
+  const dv = new DataView(lb.buffer);
+  assert.strictEqual(dv.getUint32(1, true), 3);
+  assert.strictEqual(Buffer.from(lb.subarray(9, 21)).toString(), "land cruiser"); // first entry, not an empty one
+  assert.strictEqual(dv.getUint32(22, true), 77); // second entry is us, with a live own cell id
+});

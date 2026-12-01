@@ -357,8 +357,10 @@
   };
 
   // 53 -> 49: u32 count, then (u32 id, name\0) per entry.
+  // 54 (party servers) is the same list after 2 more bytes (01 00); read from byte 1 they became two
+  // empty entries ("An unnamed cell") on top and pushed everyone, our red entry too, two places down.
   Translator.prototype._leaderboard = function (u8) {
-    var r = new Reader(u8, 1), entries = [];
+    var r = new Reader(u8, u8[0] === 54 ? 3 : 1), entries = [];
     while (r.left() > 0) {
       var fl = r.u8(), name = null, id = 0;
       if (fl & 0x02) name = r.strBytes();
@@ -1660,6 +1662,56 @@
   // The 2016 core aborts on startup growth with the default 64MB heap.
   window.Module = window.Module || {};
   window.Module.TOTAL_MEMORY = 268435456;
+
+  // ---- graphics: "Ultra" quality (the canvas at 2x, at least, scaled down by the browser) is the
+  // default once; the quality menu still has Retina/High/… for slower machines.
+  try {
+    if (!localStorage.getItem("late2016_quality")) {
+      localStorage.setItem("quality_setting", "Ultra");
+      localStorage.setItem("late2016_quality", "1");
+    }
+  } catch (e) {}
+
+  // ---- frame rate: the core's main loop runs on requestAnimationFrame, i.e. at the monitor's refresh
+  // rate. It gets a timer instead, capped at 240 fps (?late_fps=N for another cap, ?late_fps=0 for
+  // vsync). Only the core's loop: the 2016 UI keeps requestAnimationFrame.
+  var fps = api.fps = { cap: 240, frames: 0, value: 0 };
+  (function () {
+    var m = /[?&]late_fps=(\d+)/.exec(location.search);
+    if (m) fps.cap = Math.min(1000, +m[1]);
+    var rAF = window.requestAnimationFrame.bind(window), coreLoop = null, next = 0;
+    function isCoreLoop(cb) {
+      if (cb === coreLoop) return true;
+      if (coreLoop) return false;
+      if (String(new Error().stack || "").indexOf("agario.core") < 0) return false;
+      coreLoop = cb;
+      return true;
+    }
+    window.requestAnimationFrame = function (cb) {
+      if (typeof cb !== "function" || !isCoreLoop(cb)) return rAF(cb);
+      var run = function (t) { fps.frames++; cb(t); };
+      if (!fps.cap || document.hidden) return rAF(run);
+      var now = performance.now(), step = 1000 / fps.cap;
+      next = Math.max(next + step, now);
+      return setTimeout(function () { run(performance.now()); }, next - now);
+    };
+  })();
+
+  // ---- small FPS counter, top left: frames the core actually drew in the last second
+  document.addEventListener("DOMContentLoaded", function () {
+    var el = document.createElement("div");
+    el.id = "late-fps";
+    el.style.cssText = "position:fixed;left:6px;top:4px;z-index:2147483000;pointer-events:none;" +
+      "font:bold 12px Ubuntu,Arial,sans-serif;color:#fff;text-shadow:0 0 2px #000,0 0 2px #000;opacity:.85";
+    document.body.appendChild(el);
+    var last = performance.now(), lastFrames = 0;
+    setInterval(function () {
+      var now = performance.now();
+      fps.value = Math.round((fps.frames - lastFrames) * 1000 / (now - last));
+      last = now; lastFrames = fps.frames;
+      el.textContent = fps.value + " FPS";
+    }, 500);
+  });
 
   loadSkinConfig(); // skins + XP table
 
