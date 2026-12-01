@@ -3157,11 +3157,11 @@
       stop();
       sock = s;
       for (var k = 0; k < COLS * ROWS; k++) (function (k) { setTimeout(function () { open(k, s); }, k * 150); })(k);
-      // cells that don't move (food) aren't in updates: every half second each spectator checks
+      // cells that don't move (food) aren't in updates: every 50 ms each spectator checks
       // all of its cells again (our views move over them)
       sweepTimer = setInterval(function () {
         specs.forEach(function (sp) { if (sp) push(sp, Object.keys(sp.w.cells).map(Number), null, true); });
-      }, 150);
+      }, 50); // a cell that just came into our area: its spectator copy goes within 50 ms
     }
     function stop() {
       clearInterval(sweepTimer); sweepTimer = null;
