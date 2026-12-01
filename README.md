@@ -17,8 +17,9 @@ userscript or a Chrome extension (Manifest V3).
 - Your own name on your cell (today's server doesn't send it; the client used to draw it), and in
   red on the leaderboard.
 - The original 2016 shop (Miniclip's UI, `mc/agario.js`), logged in, fed with today's account and
-  config: coins, Free Coins (hourly, with timer), Skins (Premium/Veteran/… tabs with today's skins
-  and coin prices, Owned tab to equip), XP and mass boosts (use the ones you own, timers), all with
+  config: coins, Free Coins (hourly, with timer), Skins (Premium, Events, Veteran, Free and Owned tabs
+  with today's skins and coin prices; Events groups today's seasonal tabs; Owned to equip), XP and
+  mass boosts (use the ones you own, timers), all with
   the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 
@@ -29,7 +30,10 @@ userscript or a Chrome extension (Manifest V3).
   today's server yet. Coins for real money are off (the coins screen is empty): the 2016 payment flow
   can't be checked against today's backend.
 - Offerwall, video and survey coins (the extra Free Coins buttons) don't work.
-- Today's promotions (popups with offers) are off, for the same reason as the coins screen.
+- Today's promotions (popups with offers) are off, for the same reason as the coins screen. So the
+  shop shows every skin that has a coin price all the time; buying one whose promotion isn't running
+  today may be refused by the server.
+- Skins with no coin price (offer bundles, event rewards) and animated skins only show under Owned.
 - One login per account: if the same account logs in on another tab, this one becomes a guest
   ("Logged in on another tab") instead of both tabs kicking each other forever.
 - Captcha: if the server ever rejects the session, the client can't show it.
