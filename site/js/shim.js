@@ -617,6 +617,7 @@
     while (r.left() >= 4) {
       var id = r.u32(); if (!id) break;
       var c = cells[id] || (cells[id] = { flags: 0, rgb: null, skin: null, name: null });
+      c.px = c.x; c.py = c.y; // where it was one update before (see aliasIds)
       c.x = dv.getInt32(r.p, true); c.y = dv.getInt32(r.p + 4, true); c.size = dv.getUint16(r.p + 8, true);
       r.p += 10;
       var fl = r.u8();
@@ -725,27 +726,59 @@
   // Multibox ids: each connection also numbers the cells its own way (the same virus is
   // 2131856813 on one and 1957264192 on the other). A cell one connection sees for the first time
   // takes the id the other connection already shows it under (same place, same size), so the core
-  // gets one cell, not two on top of each other. me: { alias: local id -> core id, claimed: core
-  // id -> local id }; other: the other connection's World (core ids). Rewrites 16 and 32 in place.
+  // gets one cell, not two on top of each other (the 2016 jelly physics squash cells that overlap).
+  // The two connections get the same server tick a moment apart, so a cell is compared with where
+  // the other connection has it now and where it had it one update before. A fast cell (a split)
+  // can still miss on its first update: with me.dedupe (the second connection), a cell that kept
+  // its own id is checked again on every update and, once it matches, it takes the other's id and
+  // its own id is removed (added to the packet's removal list).
+  // me: { alias: local id -> core id, claimed: core id -> local id, dedupe }; other: the other
+  // connection's World (core ids). Rewrites 16 and 32 (returns the packet, maybe a longer copy).
   function aliasIds(u8, me, other) {
     var op = u8[0], dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-    var alias = me.alias, claimed = me.claimed;
+    var alias = me.alias, claimed = me.claimed, grid = null, dropped = [];
     function forget(local) { var c = alias[local]; if (c !== undefined) { delete alias[local]; if (claimed[c] === local) delete claimed[c]; } }
-    function core(local, x, y, size, flags) {
-      var c = alias[local];
-      if (c !== undefined) return c;
-      c = local;
-      if (other && x !== undefined) {
-        var best = -1, bestD = 40 + size * 0.2, cells = other.cells;
-        for (var id in cells) {
-          var o = cells[id];
-          if (claimed[id] !== undefined || (o.flags & 0x31) !== (flags & 0x31)) continue;
+    function buildGrid() {
+      grid = {};
+      var cells = other.cells;
+      for (var id in cells) {
+        var o = cells[id], k = (o.x >> 9) + "," + (o.y >> 9);
+        (grid[k] || (grid[k] = [])).push(+id);
+        if (o.px !== undefined && ((o.px >> 9) !== (o.x >> 9) || (o.py >> 9) !== (o.y >> 9))) {
+          k = (o.px >> 9) + "," + (o.py >> 9); (grid[k] || (grid[k] = [])).push(+id);
+        }
+      }
+    }
+    // the other connection's cell at this place with this size, not one of ours already
+    function match(x, y, size, flags, slack) {
+      if (!other) return -1;
+      if (!grid) buildGrid();
+      var best = -1, bestD = slack, gx = x >> 9, gy = y >> 9, cells = other.cells;
+      for (var i = -1; i <= 1; i++) for (var j = -1; j <= 1; j++) {
+        var list = grid[(gx + i) + "," + (gy + j)]; if (!list) continue;
+        for (var n = 0; n < list.length; n++) {
+          var id = list[n], o = cells[id];
+          if (!o || claimed[id] !== undefined || (o.flags & 0x31) !== (flags & 0x31)) continue;
           if (Math.abs(o.size - size) > 1 + size * 0.03) continue;
           var d = Math.abs(o.x - x) + Math.abs(o.y - y);
-          if (d <= bestD) { bestD = d; best = +id; }
+          if (o.px !== undefined) d = Math.min(d, Math.abs(o.px - x) + Math.abs(o.py - y));
+          if (d <= bestD) { bestD = d; best = id; }
         }
-        if (best >= 0) c = best;
       }
+      return best;
+    }
+    function core(local, x, y, size, flags) {
+      var c = alias[local];
+      if (c !== undefined) {
+        if (c !== local || !me.dedupe || x === undefined) return c;
+        var m = match(x, y, size, flags, 8 + size * 0.04);
+        if (m < 0 || m === local) return c;
+        delete claimed[local]; dropped.push(local);
+        alias[local] = m; claimed[m] = local;
+        return m;
+      }
+      c = local;
+      if (x !== undefined) { var f = match(x, y, size, flags, 40 + size * 0.2); if (f >= 0) c = f; }
       if (claimed[c] !== undefined) c = local; // already one of ours under that id
       alias[local] = c; claimed[c] = local;
       return c;
@@ -770,12 +803,20 @@
       if (fl & 0x04) r.strBytes();
       if (fl & 0x08) r.strBytes();
     }
+    var listAt = r.p, n = 0;
     if (r.left() >= 2) {
-      var n = r.u16();
+      n = r.u16();
       for (i = 0; i < n && r.left() >= 4; i++) { var rid = dv.getUint32(r.p, true); put(r.p, core(rid)); eaten.push(rid); r.p += 4; }
     }
     eaten.forEach(forget);
-    return u8;
+    if (!dropped.length) return u8;
+    // our duplicates leave: they go on the removal list
+    var w = new Writer().bytes(u8.subarray(0, listAt));
+    var total = n + dropped.length;
+    w.u8(total & 255).u8(total >> 8);
+    if (n) w.bytes(u8.subarray(listAt + 2, listAt + 2 + n * 4));
+    dropped.forEach(function (d) { w.u32(d); });
+    return w.out();
   }
 
   var api = {
@@ -1842,7 +1883,7 @@
   LateSocket.prototype._box = function (idx, onApp, onReady) {
     var self = this, ep = state.endpoint;
     var t = new Translator(ep), world = new World();
-    var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false, ids: { alias: {}, claimed: {} } };
+    var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false, ids: { alias: {}, claimed: {}, dedupe: idx === 1 } };
     // our cells as the core knows them (ids may be the other connection's, see aliasIds)
     box.own = function () { return t.ownIds.map(function (id) { var c = box.ids.alias[id]; return c === undefined ? id : c; }); };
     t.normalize = true; // both connections in one frame (see Translator.normalize)
@@ -1861,7 +1902,7 @@
       for (var j = 0; j < out.toCore.length; j++) {
         var b = out.toCore[j], op = b[0];
         var ob = self.boxes[1 - idx];
-        if (op === 16 || op === 32 || op === 18) aliasIds(b, box.ids, ob ? ob.world : null);
+        if (op === 16 || op === 32 || op === 18) b = aliasIds(b, box.ids, ob ? ob.world : null);
         world.apply(b);
         var other = self.boxes[1 - idx], merged = !!(other && self.boxes[idx] === box && self.known);
         if (op === 16) self._toCore(merged ? mergeForCore(b, idx, [self.boxes[0] && self.boxes[0].world, self.boxes[1] && self.boxes[1].world],

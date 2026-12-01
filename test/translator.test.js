@@ -415,3 +415,26 @@ test("multibox ids: a cell the other connection already shows (same place and si
   const own = L.aliasIds(Uint8Array.from([32, ...u32(9001)]), me, w0);
   assert.strictEqual(new DataView(own.buffer).getUint32(1, true), 500);
 });
+
+test("multibox ids: a fast cell that missed its match is merged on a later update (its own id is removed)", () => {
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  const rec = (id, x, y, size, fl) => [...u32(id), ...u32(x), ...u32(y), size & 255, size >> 8, fl, ...(fl & 2 ? [1, 2, 3] : [])];
+  const w0 = new L.World(), w1 = new L.World();
+  const me = { alias: {}, claimed: {}, dedupe: true };
+  w0.apply(Uint8Array.from([16, 0, 0, ...rec(600, 1000, 1000, 40, 0x02), ...u32(0), 0, 0]));
+  // the split piece is already 150 further on the other connection: no match yet
+  let p = L.aliasIds(Uint8Array.from([16, 0, 0, ...rec(9100, 1150, 1000, 40, 0x02), ...u32(0), 0, 0]), me, w0);
+  w1.apply(p);
+  assert.deepStrictEqual(Object.keys(w1.cells), ["9100"]);
+  // same server tick on both now: 9100 becomes 600 and 9100 leaves
+  w0.apply(Uint8Array.from([16, 0, 0, ...rec(600, 1300, 1000, 40, 0), ...u32(0), 0, 0]));
+  p = L.aliasIds(Uint8Array.from([16, 0, 0, ...rec(9100, 1301, 1000, 40, 0), ...u32(0), 0, 0]), me, w0);
+  w1.apply(p);
+  assert.deepStrictEqual(Object.keys(w1.cells), ["600"]);
+  assert.deepStrictEqual(me.alias, { 9100: 600 });
+  // and the other connection one tick ahead still matches (its previous position)
+  const me2 = { alias: {}, claimed: {}, dedupe: true };
+  w0.apply(Uint8Array.from([16, 0, 0, ...rec(600, 1450, 1000, 40, 0), ...u32(0), 0, 0]));
+  p = L.aliasIds(Uint8Array.from([16, 0, 0, ...rec(9200, 1300, 1002, 40, 0x02), ...u32(0), 0, 0]), me2, w0);
+  assert.strictEqual(new DataView(p.buffer).getUint32(3, true), 600);
+});
