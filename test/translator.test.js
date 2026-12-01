@@ -275,23 +275,30 @@ test("leaderboard: our player id without the 0x08 flag still counts as us", () =
   assert.strictEqual(toHex(out), "31" + "02000000" + "00000000" + "416c6900" + "2a000000" + "6d6500");
 });
 
-test("multibox merge: new cells go in full, cells the other connection sees aren't removed", () => {
+test("multibox merge: one owner per cell, new cells in full, cells the other connection sees stay", () => {
   const name = (t) => Buffer.from(t + " ").toString("hex");
-  const mine = new L.World(), other = new L.World(), known = { 6: 1, 7: 1 };
-  // mine already knew cell 5 with colour + name (first sighting earlier); other sees 6
+  const mine = new L.World(), other = new L.World(), known = { 6: 1, 7: 1, 8: 1 }, owner = { 6: 1, 7: 0, 8: 1 };
   mine.apply(hex("10" + "0000" + "05000000" + "01000000" + "02000000" + "2000" + "0a" + "aabbcc" + name("ann") + "00000000" + "0000"));
-  other.apply(hex("10" + "0000" + "06000000" + "00000000" + "00000000" + "1000" + "02" + "010203" + "00000000" + "0000"));
-  // now from mine: 5 moves (flags 0, unknown to the core), 7 updates (known), 6 and 7 leave mine's view
+  other.apply(hex("10" + "0000" + "06000000" + "00000000" + "00000000" + "1000" + "02" + "010203"
+    + "08000000" + "00000000" + "00000000" + "1000" + "02" + "010203" + "00000000" + "0000"));
+  // from connection 0: 5 moves (new to the core), 7 (ours to show), 8 (owned by 1: dropped); 6 and 7 leave its view
   const upd = hex("10" + "0000" + "05000000" + "03000000" + "04000000" + "2100" + "00"
-    + "07000000" + "00000000" + "00000000" + "1000" + "00" + "00000000" + "0200" + "06000000" + "07000000");
+    + "07000000" + "00000000" + "00000000" + "1000" + "00"
+    + "08000000" + "09000000" + "09000000" + "1000" + "00" + "00000000" + "0200" + "06000000" + "07000000");
   mine.apply(upd);
-  const out = L.mergeForCore(upd, mine, other, known);
+  const out = L.mergeForCore(upd, 0, [mine, other], [[], []], known, owner);
   assertParses2016(out);
   assert.strictEqual(toHex(out), "10" + "0000"
-    + "05000000" + "03000000" + "04000000" + "2100" + "0a" + "aabbcc" + name("ann")   // in full
-    + "07000000" + "00000000" + "00000000" + "1000" + "00"                            // as sent
-    + "00000000" + "0100" + "07000000");                                              // 6 stays (other sees it)
-  assert.deepStrictEqual(Object.keys(known).sort(), ["5", "6"]);
+    + "05000000" + "03000000" + "04000000" + "2100" + "0a" + "aabbcc" + name("ann")
+    + "07000000" + "00000000" + "00000000" + "1000" + "00"
+    + "00000000" + "0100" + "07000000");
+  assert.deepStrictEqual(Object.keys(known).sort(), ["5", "6", "8"]);
+  assert.strictEqual(owner[5], 0);
+  // our own cells always come from their own connection
+  const o2 = {}, k2 = { 9: 1 };
+  const own = hex("10" + "0000" + "09000000" + "01000000" + "01000000" + "1000" + "00" + "00000000" + "0000");
+  assert.strictEqual(toHex(L.mergeForCore(own, 0, [new L.World(), new L.World()], [[], [9]], k2, o2)), "10" + "0000" + "00000000" + "0000");
+  assert.strictEqual(o2[9], 1);
 });
 
 // Mirrors jc() in the 2016 core (agario.core.pretty.js.js:4560).

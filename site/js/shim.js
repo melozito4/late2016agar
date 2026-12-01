@@ -608,20 +608,32 @@
     return sw ? { x: Math.round(sx / sw), y: Math.round(sy / sw) } : null;
   };
 
-  // Multibox view: both connections' cell updates go to the one 2016 core. A cell update (2016
-  // format, already applied to `mine`) is rewritten so that:
+  // Multibox view: both connections' cell updates go to the one 2016 core. Every cell is shown from
+  // one connection only (its "owner"): our cells from the connection they belong to, other cells
+  // from whichever connection saw them first, until it stops seeing them. With both sending the
+  // same cell at their own moments, the core got positions from two clocks: cells jumped back and
+  // forth and the mouse felt off. A cell update (2016 format, already applied to worlds[idx]) is
+  // rewritten so that:
+  // - updates of cells another connection owns are dropped;
   // - a cell the core doesn't know yet goes with its colour/skin/name (from either world: the
   //   server only sends those once per connection);
   // - a cell one connection stops seeing stays while the other connection still sees it.
-  // `known` (id -> 1) is what the core has; it is updated here.
-  function mergeForCore(u8, mine, other, known) {
-    var r = new Reader(u8, 1), w = new Writer().u8(16), i;
+  // known (id -> 1): what the core has; owner (id -> connection): both are updated here.
+  function mergeForCore(u8, idx, worlds, owns, known, owner) {
+    var r = new Reader(u8, 1), w = new Writer().u8(16), i, other = worlds[1 - idx];
+    function ownerOf(id) {
+      if (owns[idx] && owns[idx].indexOf(id) >= 0) return (owner[id] = idx);
+      if (owns[1 - idx] && owns[1 - idx].indexOf(id) >= 0) return (owner[id] = 1 - idx);
+      var o = owner[id];
+      if (o === undefined || !worlds[o] || !worlds[o].cells[id]) o = owner[id] = idx;
+      return o;
+    }
     var eat = r.u16();
     w.u8(eat & 255).u8(eat >> 8);
     for (i = 0; i < eat; i++) {
       var eater = r.u32(), eaten = r.u32();
       w.u32(eater).u32(eaten);
-      delete known[eaten];
+      delete known[eaten]; delete owner[eaten];
     }
     while (r.left() >= 4) {
       var start = r.p, id = r.u32();
@@ -632,8 +644,9 @@
       if (fl & 0x02) r.p += 3;
       if (fl & 0x04) r.strBytes();
       if (fl & 0x08) r.strBytes();
-      if (known[id]) { w.bytes(u8.subarray(start, r.p)); continue; }
-      var a = mine.cells[id] || {}, b = other.cells[id] || {};
+      var mine = ownerOf(id) === idx;
+      if (known[id]) { if (mine) w.bytes(u8.subarray(start, r.p)); continue; }
+      var a = worlds[idx].cells[id] || {}, b = (other && other.cells[id]) || {};
       var rgb = a.rgb || b.rgb, skin = a.skin || b.skin, name = a.name || b.name;
       var nf = (fl & 0x31) | 0x02 | (skin && skin.length ? 0x04 : 0) | (name && name.length ? 0x08 : 0);
       w.bytes(u8.subarray(start, start + 14)).u8(nf).bytes(rgb || [128, 128, 128]);
@@ -647,8 +660,8 @@
       var n = r.u16();
       for (i = 0; i < n && r.left() >= 4; i++) {
         var rid = r.u32();
-        if (other.cells[rid]) continue; // the other connection still sees it
-        keep.push(rid); delete known[rid];
+        if (other && other.cells[rid]) { if (owner[rid] === idx) owner[rid] = 1 - idx; continue; } // still seen
+        keep.push(rid); delete known[rid]; delete owner[rid];
       }
     }
     w.u8(keep.length & 255).u8(keep.length >> 8);
@@ -906,15 +919,11 @@
     return new Response(stream).arrayBuffer().then(function (b) { return new Uint8Array(b); });
   }
 
-  // The menu account (profile, coins, shop, free coins, boosts) is cell 1's login, or cell 2's when
-  // cell 1 plays as a guest and multibox has cell 2 logged in.
-  function menuOnCell2() {
-    return !acct.token && multibox.cfg.on && multibox.cfg.account !== "guest" && !!multibox.user2();
-  }
+  // The menu account (profile, coins, shop, free coins, boosts) is always cell 1's.
   function sendAccount(payload) {
     var s = state.socket;
     if (!s || s.readyState !== 1) return false;
-    var box = menuOnCell2() && s.boxes[1] ? s.boxes[1] : s.boxes[0];
+    var box = s.boxes[0];
     if (!box || !box.t.ready || box.ws.readyState !== 1) return false;
     box.ws.send(box.t.sendApp(payload));
     return true;
@@ -1741,7 +1750,8 @@
         var b = out.toCore[j], op = b[0];
         world.apply(b);
         var other = self.boxes[1 - idx], merged = !!(other && self.boxes[idx] === box && self.known);
-        if (op === 16) self._toCore(merged ? mergeForCore(b, world, other.world, self.known) : b);
+        if (op === 16) self._toCore(merged ? mergeForCore(b, idx, [self.boxes[0] && self.boxes[0].world, self.boxes[1] && self.boxes[1].world],
+          [self.boxes[0] && self.boxes[0].t.ownIds, self.boxes[1] && self.boxes[1].t.ownIds], self.known, self.owner) : b);
         else if (op === 32 || op === 20) self._toCore(b);           // our cells, from either connection
         else if (op === 18) { if (merged) self._resetMerged(idx); else self._toCore(b); }
         else if (op === 64) { if (!merged || idx === 0) self._toCore(b); } // same border for both
@@ -1770,9 +1780,9 @@
   };
   // multibox starts: the core knows exactly box 0's world so far
   LateSocket.prototype._startMerge = function () {
-    var known = this.known = {};
+    var known = this.known = {}, owner = this.owner = {};
     var b0 = this.boxes[0];
-    if (b0) for (var id in b0.world.cells) known[id] = 1;
+    if (b0) for (var id in b0.world.cells) { known[id] = 1; owner[id] = 0; }
   };
   // a connection went (multibox off, dropped): cells only it saw leave the core
   LateSocket.prototype._closeBox = function (idx) {
@@ -1795,7 +1805,7 @@
   LateSocket.prototype._resetMerged = function (idx) {
     var other = this.boxes[1 - idx];
     this._toCore(new Uint8Array([18]));
-    this.known = {};
+    this.known = {}; this.owner = {};
     if (!other) return;
     var snap = other.world.snapshot(other.t.ownIds);
     for (var i = 0; i < snap.length; i++) {
@@ -1803,7 +1813,7 @@
       if (p[0] === 49 || p[0] === 50) continue;
       this._toCore(p);
     }
-    for (var id in other.world.cells) this.known[id] = 1;
+    for (var id in other.world.cells) { this.known[id] = 1; this.owner[id] = 1 - idx; }
   };
   // which cell the mouse, splits and feeds go to (both stay on screen)
   LateSocket.prototype.switchTo = function (idx) {
@@ -1817,7 +1827,9 @@
     if (this.readyState !== 1) return;
     var u8 = data instanceof ArrayBuffer ? new Uint8Array(data)
       : new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
-    this._sendTo(this.boxes[this.active], u8);
+    var box = this.boxes[this.active];
+    if (u8[0] === 16 && box && u8.length >= 13) box.lastMouse = new Uint8Array(u8.subarray(0, 13));
+    this._sendTo(box, u8);
     if (u8[0] === 0) multibox.onSpawn(this, u8); // Play: the other cell spawns too
   };
   LateSocket.prototype.close = function (c, r) {
@@ -1897,9 +1909,6 @@
           } else if (type === 11) {
             var u = Account.parseLoginResponse(req);
             if (u) { user2 = u; log("cell 2 logged in as", u.name); updateIndicator(); }
-            if (!acct.token) onAccountMessage(payload); // cell 1 is a guest: the menu shows cell 2's account
-          } else if (type !== 20) {
-            if (!acct.token) onAccountMessage(payload); // wallet, free coins, boosts, shop… for the menu
           } else if (type === 20) {
             var d = req[20] ? pbDecode(req[20][0]) : {};
             var why = d[1] ? d[1][0] : 0;
@@ -1971,19 +1980,16 @@
 
     function onSwitch() { updateIndicator(); }
 
-    // keep the cell nobody controls where it is
+    // the cell nobody controls keeps heading for the last point the mouse gave it (resent now and
+    // then, in case the server only keeps a target for a while)
     setInterval(function () {
       var s = sock(); if (!s || !cfg.on) return;
       for (var i = 0; i < 2; i++) {
         var box = s.boxes[i];
-        if (!box || i === s.active || !alive(box)) continue;
-        var c = box.world.center(box.t.ownIds);
-        if (!c) continue;
-        var m = new Uint8Array(13), dv = new DataView(m.buffer);
-        m[0] = 16; dv.setInt32(1, c.x, true); dv.setInt32(5, c.y, true);
-        s._sendTo(box, m);
+        if (!box || i === s.active || !alive(box) || !box.lastMouse) continue;
+        s._sendTo(box, box.lastMouse);
       }
-    }, 100);
+    }, 500);
 
     function updateIndicator() {
       if (!indicator) return;
