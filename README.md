@@ -88,8 +88,10 @@ userscript or a Chrome extension (Manifest V3).
   quality menu, also have 240, 500 and "screen (vsync)". The screen shows at most its refresh rate;
   more frames only mean the frame it shows is newer. The game draws into a canvas off screen
   that is copied to the visible one once per refresh, and cells are drawn with at most 100 points.
-- The panel under the menu shows what 2016 showed with an adblocker ("a personal appeal from An
-  Unnamed Cell", `blocker.png`): there are no ads.
+- Server list (the panel under the menu, where the ad was): every server of the region and mode, found
+  by asking today's master for a server a few times, each with its top 3 players (a short look at one
+  server at a time). Click one to play there; it stays your server (after a death too) until you change
+  region or mode. Refresh scans again.
 
 ## Known limits
 
