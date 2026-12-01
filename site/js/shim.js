@@ -3194,6 +3194,15 @@
       }
       return false;
     }
+    // mainSees, held for at least HOLD ms once it changes for a cell: at the edge of our area the
+    // answer can go back and forth from one update to the next, and the cell blinked
+    var HOLD = 300;
+    function seenByUs(sp, sid, c, now) {
+      var v = mainSees(c.x, c.y, c.size), held = sp.held || (sp.held = {}), h = held[sid];
+      if (!h) { held[sid] = { v: v, at: now }; return v; }
+      if (v !== h.v) { if (now - h.at < HOLD) return h.v; h.v = v; h.at = now; }
+      return v;
+    }
     // a cell for the core (2016 op 16 record): full the first time, position/size after
     function record(w, sid, c, full) {
       var fl = (c.flags || 0) | (full ? 0x02 | (c.skin && c.skin.length ? 0x04 : 0) | (c.name && c.name.length ? 0x08 : 0) : 0);
@@ -3218,17 +3227,18 @@
     function push(sp, ids, gone, sweep) {
       if (!sock || sock.readyState !== 1 || state.socket !== sock) return;
       var R = mapRect(sock); if (!R) return;
-      var tile = tileRect(R, sp.k), w = new Writer().u8(16).u8(0).u8(0), out = [], any = false;
+      var tile = tileRect(R, sp.k), w = new Writer().u8(16).u8(0).u8(0), out = [], any = false, now = performance.now();
       (gone || []).forEach(function (id) {
         var sid = sp.sids[id];
         if (sid !== undefined && sp.shown[sid]) { out.push(sid); delete sp.shown[sid]; }
+        if (sid !== undefined && sp.held) delete sp.held[sid];
         delete sp.sids[id];
       });
       ids.forEach(function (id) {
         var c = sp.w.cells[id]; if (!c) return;
         var sid = sp.sids[id];
         if (sid === undefined) sid = sp.sids[id] = (nextSid++ >>> 0);
-        var want = inRect(tile, c.x, c.y) && inCoreView(c.x, c.y, c.size) && !mainSees(c.x, c.y, c.size);
+        var want = inRect(tile, c.x, c.y) && inCoreView(c.x, c.y, c.size) && !seenByUs(sp, sid, c, now);
         if (want) { if (sweep && sp.shown[sid]) return; record(w, sid, c, !sp.shown[sid]); sp.shown[sid] = 1; any = true; }
         else if (sp.shown[sid]) { out.push(sid); delete sp.shown[sid]; }
       });
@@ -3308,7 +3318,7 @@
         for (var j = 0; j < out.toCore.length; j++) {
           var b = out.toCore[j];
           if (sp.cal) { sp.cal.apply(b); continue; } // its own frame: kept until it's found
-          if (b[0] === 18) { removeAll(sp); sp.sids = {}; }
+          if (b[0] === 18) { removeAll(sp); sp.sids = {}; sp.held = {}; }
           if (b[0] === 17 && b.length >= 13) { var cv = new DataView(b.buffer, b.byteOffset); sp.cam = [cv.getFloat32(1, true), cv.getFloat32(5, true)]; }
           w.apply(b);
           if (b[0] === 16) {
