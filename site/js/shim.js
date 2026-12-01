@@ -2597,8 +2597,9 @@
           var cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, r = (bx1 - bx0) / 2;
           for (var i = 0; i < targets.length; i++) {
             var tg = targets[i];
-            if (r < tg.r * 0.5 - 2 || r > tg.r * 1.6 + 4) continue;
             var d = Math.abs(cx - tg.x) + Math.abs(cy - tg.y);
+            if (DEBUG && (!tg.near || d < tg.near[0])) tg.near = [Math.round(d), Math.round(r), npts / 2];
+            if (r < tg.r * 0.5 - 2 || r > tg.r * 1.6 + 4) continue;
             if (d > Math.max(tg.r, 60) || (tg.best && d >= tg.best.d)) continue;
             tg.best = { d: d, m: ctx.getTransform(), p: pts.slice(0, npts), w: Math.max(5, tg.r * 0.05) };
           }
