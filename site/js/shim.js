@@ -1413,12 +1413,15 @@
         latestConfigId().then(function (cid) {
           if (!lastLogin) return;
           var ok = false;
+          // another account was shown: a login adds its items to the ones the UI has (the other
+          // account's skins showed under Owned), so they all go back to "not owned" first
+          // (agario.js: MC.lateResetOwned -> resetModels)
+          if (from) try { if (window.MC && window.MC.lateResetOwned) window.MC.lateResetOwned(); } catch (e) {}
           try { ok = deliver(11, loginResponse(lastLogin, cid)) && window.MC.isUserLoggedIn && window.MC.isUserLoggedIn(); } catch (e) { log("2016 login", e); }
           if (ok) {
             log("2016 UI logged in" + (target === 2 ? " (cell 2's account)" : ""));
             // what changed since the login (coins, skin, boosts, timers)
             history[target].forEach(function (h) { try { apply(h[0], h[1]); } catch (e) {} });
-            if (from) forgetItems(from);
             if (then) then();
             return;
           }
@@ -1450,18 +1453,6 @@
       lastLogin = logins[acc];
       log("2016 UI: now cell " + acc + "'s account");
       deliverLogin(then, from);
-    }
-    // A login adds its items to what the UI already has (the other account's skins showed under
-    // Owned): the other account's items this one doesn't have go back to 0.
-    function forgetItems(from) {
-      var was = userOf(from), now = userOf(target);
-      if (!was || !now) return;
-      var ups = [];
-      for (var pid in was.wallet) {
-        if (pid === "coin" || !(was.wallet[pid] > 0) || now.wallet[pid] > 0) continue;
-        ups.push([2, "m", [[1, "v", 20], [20, "m", [[1, "v", 0], [2, "s", pid], [3, "v", 0], [4, "v", -was.wallet[pid]], [5, "v", 0]]]]]);
-      }
-      if (ups.length) deliver(77, [[1, "s", "web"]].concat(ups));
     }
 
     function apply(type, req) {
