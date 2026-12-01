@@ -1751,12 +1751,17 @@
       var p = cfg.account;
       if (p === "facebook") {
         if (!window.FB) return Promise.resolve(null);
-        return new Promise(function (res) {
-          FB.getLoginStatus(function (r) {
-            if (r && r.status === "connected") return res(r.authResponse.accessToken);
-            if (!interactive) return res(null);
+        if (interactive) {
+          // On a click, FB.login has to be called right away: after an async step (getLoginStatus)
+          // Chrome no longer counts it as the click and blocks the popup without a word.
+          var ar = FB.getAuthResponse && FB.getAuthResponse();
+          if (ar && ar.accessToken) return Promise.resolve(ar.accessToken);
+          return new Promise(function (res) {
             FB.login(function (r2) { res(r2 && r2.authResponse ? r2.authResponse.accessToken : null); }, { scope: "public_profile" });
           });
+        }
+        return new Promise(function (res) {
+          FB.getLoginStatus(function (r) { res(r && r.status === "connected" ? r.authResponse.accessToken : null); });
         });
       }
       if (p === "google") {
@@ -1786,7 +1791,7 @@
             if (box.ws.readyState === 1) box.ws.send(box.t.sendApp(Account.pong(ping[1] ? ping[1][0] : 0)));
           } else if (type === 11) {
             var u = Account.parseLoginResponse(req);
-            if (u) { user2 = u; log("cell 2 logged in as", u.name); }
+            if (u) { user2 = u; log("cell 2 logged in as", u.name); updateIndicator(); }
           } else if (type === 20) {
             var d = req[20] ? pbDecode(req[20][0]) : {};
             if ((d[1] && d[1][0]) === 3) { kicked2 = true; console.warn("[late2016] cell 2: that account logged in elsewhere; cell 2 plays as a guest"); }
@@ -1868,8 +1873,12 @@
     function updateIndicator() {
       if (!indicator) return;
       var s = state.socket;
+      var a = (s && s.active) || 0;
+      var who = a === 1 ? (user2 && !kicked2 ? user2.name : "guest") : (acct.user && !acct.kicked ? acct.user.name : "guest");
       indicator.style.display = cfg.on ? "" : "none";
-      indicator.textContent = "Cell " + ((s && s.active) + 1) + "/2";
+      indicator.textContent = "Cell " + (a + 1) + "/2 · " + who;
+      var st = document.getElementById("lateMultiboxStatus");
+      if (st) st.textContent = cfg.account === "guest" ? "" : user2 && !kicked2 ? "✓ " + user2.name : token2 ? "logging in…" : "not logged in";
     }
     document.addEventListener("DOMContentLoaded", function () {
       indicator = document.createElement("div");
@@ -1879,19 +1888,21 @@
       updateIndicator();
     });
 
-    function set(on, account, interactive) {
+    // force: log in again even with a token (the "Login" button)
+    function set(on, account, interactive, force) {
       var changedAccount = account && account !== cfg.account;
       if (account) cfg.account = account;
       cfg.on = !!on;
       save();
       var s = state.socket;
-      if (changedAccount) { token2 = null; kicked2 = false; user2 = null; }
+      if (changedAccount || force) { token2 = null; kicked2 = false; user2 = null; }
       if (cfg.account !== "guest" && !token2) {
         getToken(!!interactive).then(function (tk) {
           token2 = tk;
-          if (!tk && interactive) alert("The second cell couldn't log in with " + cfg.account + ". It will play as a guest.");
+          if (!tk && interactive) alert("Cell 2 couldn't log in with " + cfg.account + " (window closed or blocked). It plays as a guest; press Login to try again.");
           var b = state.socket && state.socket.boxes[1];
           if (b) sendLogin2(b);
+          updateIndicator();
         });
       }
       if (!s) { updateIndicator(); return; }
@@ -2152,21 +2163,33 @@
     // multibox: on/off and the second cell's account
     var mb = document.createElement("div");
     mb.id = "late-multibox";
-    mb.style.cssText = "width:100%;display:flex;justify-content:center;align-items:center;gap:6px;margin-top:4px;font-size:12px";
+    mb.style.cssText = "width:100%;display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:6px;margin-top:4px;font-size:12px";
     mb.innerHTML = '<label style="margin:0"><input type="checkbox" id="lateMultibox"> <span>Multibox</span></label>' +
       '<select id="lateMultiboxAccount" class="form-control input-sm" style="width:auto;height:24px;padding:0 4px;font-size:12px">' +
-      '<option value="guest">Cell 2: guest</option><option value="facebook">Cell 2: Facebook</option><option value="google">Cell 2: Google</option></select>';
+      '<option value="guest">Cell 2: guest</option><option value="facebook">Cell 2: Facebook</option><option value="google">Cell 2: Google</option></select>' +
+      '<button type="button" id="lateMultiboxLogin" class="btn btn-primary btn-xs" style="font-size:11px;padding:1px 6px">Login</button>' +
+      '<span id="lateMultiboxStatus" style="font-size:11px;color:#777"></span>';
     box.parentNode.insertBefore(mb, box.nextSibling);
-    var mbOn = mb.querySelector("#lateMultibox"), mbAcc = mb.querySelector("#lateMultiboxAccount");
+    var mbOn = mb.querySelector("#lateMultibox"), mbAcc = mb.querySelector("#lateMultiboxAccount"), mbLogin = mb.querySelector("#lateMultiboxLogin");
     mbOn.checked = multibox.cfg.on; mbAcc.value = multibox.cfg.account;
+    var showLogin = function () { mbLogin.style.display = mbAcc.value === "guest" ? "none" : ""; };
+    showLogin();
     mbOn.addEventListener("change", function () { multibox.set(mbOn.checked, null, false); });
-    mbAcc.addEventListener("change", function () {
+    var sameAsCell1 = function () {
       if (mbAcc.value !== "guest" && mbAcc.value === acct.provider) {
         alert("Cell 1 is already logged in with " + acct.provider + ". The server keeps one connection per account: pick the other one, or guest.");
-        mbAcc.value = multibox.cfg.account;
-        return;
+        return true;
       }
+      return false;
+    };
+    mbAcc.addEventListener("change", function () {
+      if (sameAsCell1()) { mbAcc.value = multibox.cfg.account; showLogin(); return; }
+      showLogin();
       multibox.set(mbOn.checked, mbAcc.value, true); // a user click: the login popup may open
+    });
+    mbLogin.addEventListener("click", function () {
+      if (sameAsCell1()) return;
+      multibox.set(mbOn.checked, mbAcc.value, true, true);
     });
   });
 
