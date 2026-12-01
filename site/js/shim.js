@@ -874,7 +874,27 @@
   // - wallet updates arrive as type 75 today, 77 in 2016
   // Login and pings stay with the shim (today's Login_request is different and already handled).
   var ui2016 = api.ui2016 = (function () {
-    var lastLogin = null, deliverTimer = null;
+    var lastLogin = null, deliverTimer = null, timedTimer = null;
+
+    // Free coins: the 2016 dialog shows "Processing transaction..." until a 111 comes back. If the
+    // server doesn't answer (it happens on today's site too), the dialog gets one after 6 s with the
+    // timer the shim knows (at least a minute), so it can be closed and tried again.
+    function hourlyLeft() {
+      var u = acct.user;
+      if (!u || !u.timed || u.timed.hourlyBonus == null) return 0;
+      return Math.max(0, Math.round(u.timed.hourlyBonus - (Date.now() - (u.timedAt || Date.now())) / 1000));
+    }
+    function hourlyEvent(seconds, fallback) {
+      if (seconds == null) seconds = hourlyLeft() || fallback || 3600;
+      return [[1, "s", "hourlyBonus"], [2, "v", seconds]];
+    }
+    function awaitTimed() {
+      clearTimeout(timedTimer);
+      timedTimer = setTimeout(function () {
+        log("free coins: no reply, unblocking the 2016 dialog");
+        deliver(111, [[1, "m", hourlyEvent(null, 60)]]);
+      }, 6000);
+    }
 
     function deliverRaw(type, payload) {
       if (!window.MC || typeof window.MC.onMobileData !== "function") return false;
@@ -947,7 +967,16 @@
           deliver(71, [[1, "v", sp[1] ? sp[1][0] : 0], [2, "b", sp[2] ? sp[2][0] : new Uint8Array(0)]].concat(list(sp[3], productUpdate, 3)));
           return;
         }
-        case 111: case 113: { // activate timed event / boost: {1 item, 2 repeated Product_update}
+        case 111: { // free coins: {1 User_timed_event, 2 repeated Product_update}
+          clearTimeout(timedTimer);
+          var te = b ? pbDecode(b) : {};
+          if (DEBUG) log("timed event response", JSON.stringify(Object.keys(te)));
+          // the 2016 UI replaces all its timers with this one and needs it to be hourlyBonus
+          var ev = te[1] && Account.timedEvent(te[1][0]);
+          deliver(111, [[1, "m", hourlyEvent(ev && ev.eventId === "hourlyBonus" ? ev.seconds : null)]].concat(list(te[2], productUpdate, 2)));
+          return;
+        }
+        case 113: { // boost: {1 User_boost_item, 2 repeated Product_update}
           if (!b) return;
           var r = pbDecode(b);
           deliver(type, (r[1] ? [[1, "b", r[1][0]]] : []).concat(list(r[2], productUpdate, 2)));
@@ -994,6 +1023,7 @@
         try { var env = pbDecode(u8), q = env[2] ? pbDecode(env[2][0]) : null; type = q && q[1] ? q[1][0] : 0; } catch (e) {}
         if (type === 10 || type === 30 || type === 31) return; // login and pings: done by the shim
         log("2016 UI ->", type);
+        if (type === 110) awaitTimed();
         if (!sendAccount(u8)) log("2016 UI message dropped (not connected)", type);
       };
       core.proxyMobileData.__late = true;
