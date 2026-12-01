@@ -22,11 +22,12 @@ userscript or a Chrome extension (Manifest V3).
   mass boosts (use the ones you own, timers), all with
   the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
-- Graphics: an "Ultra" quality (the game drawn at 2x, at least, and scaled down: smoother edges and
-  text) is the default; the quality menu in the settings still has Retina/High/Medium/… .
-- The game isn't tied to the monitor's refresh rate: up to 240 fps (`?late_fps=N` for another cap,
-  `?late_fps=0` for vsync), with a small FPS counter in the top left corner. The screen still shows
-  at most its own refresh rate; the extra frames lower the input delay.
+- Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
+  smoother edges and text). The default is Retina (the screen's own resolution).
+- Uncapped frame rate by default (~1500 fps measured on a fast PC, with the 240 Hz screen still
+  getting all its frames), with a small FPS counter in the top left corner. The settings, under the
+  quality menu, also have 240, 500 and "screen (vsync)". The screen shows at most its refresh rate;
+  more frames only mean the frame it shows is newer.
 - The panel under the menu shows what 2016 showed with an adblocker ("a personal appeal from An
   Unnamed Cell", `blocker.png`): there are no ads.
 
@@ -96,4 +97,4 @@ If the extension is also installed, disable one of the two: both act on `agar.io
 
 - `?late_debug=1`: logs findServer, connect, login and per-connection packet stats to the console.
 - `?late_gates=1`: forces the two core flags the earlier offline port needed.
-- `?late_fps=N`: frame rate cap for the game (default 240; 0 = the monitor's refresh rate).
+- `?late_fps=N`: frame rate for this visit (0 = in step with the screen, 100000 = uncapped).
