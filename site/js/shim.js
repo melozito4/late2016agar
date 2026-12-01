@@ -722,10 +722,66 @@
     return w.out();
   }
 
+  // Multibox ids: each connection also numbers the cells its own way (the same virus is
+  // 2131856813 on one and 1957264192 on the other). A cell one connection sees for the first time
+  // takes the id the other connection already shows it under (same place, same size), so the core
+  // gets one cell, not two on top of each other. me: { alias: local id -> core id, claimed: core
+  // id -> local id }; other: the other connection's World (core ids). Rewrites 16 and 32 in place.
+  function aliasIds(u8, me, other) {
+    var op = u8[0], dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    var alias = me.alias, claimed = me.claimed;
+    function forget(local) { var c = alias[local]; if (c !== undefined) { delete alias[local]; if (claimed[c] === local) delete claimed[c]; } }
+    function core(local, x, y, size, flags) {
+      var c = alias[local];
+      if (c !== undefined) return c;
+      c = local;
+      if (other && x !== undefined) {
+        var best = -1, bestD = 40 + size * 0.2, cells = other.cells;
+        for (var id in cells) {
+          var o = cells[id];
+          if (claimed[id] !== undefined || (o.flags & 0x31) !== (flags & 0x31)) continue;
+          if (Math.abs(o.size - size) > 1 + size * 0.03) continue;
+          var d = Math.abs(o.x - x) + Math.abs(o.y - y);
+          if (d <= bestD) { bestD = d; best = +id; }
+        }
+        if (best >= 0) c = best;
+      }
+      if (claimed[c] !== undefined) c = local; // already one of ours under that id
+      alias[local] = c; claimed[c] = local;
+      return c;
+    }
+    function put(pos, v) { dv.setUint32(pos, v >>> 0, true); }
+    if (op === 32) { if (u8.length >= 5) put(1, core(dv.getUint32(1, true))); return u8; }
+    if (op === 18) { me.alias = {}; me.claimed = {}; return u8; }
+    if (op !== 16) return u8;
+    var r = new Reader(u8, 1), i, eaten = [];
+    var eat = r.u16();
+    for (i = 0; i < eat; i++) {
+      put(r.p, core(dv.getUint32(r.p, true))); r.p += 4;
+      var e = dv.getUint32(r.p, true); put(r.p, core(e)); eaten.push(e); r.p += 4;
+    }
+    while (r.left() >= 4) {
+      var at = r.p, id = r.u32(); if (!id) break;
+      put(at, core(id, dv.getInt32(r.p, true), dv.getInt32(r.p + 4, true), dv.getUint16(r.p + 8, true), u8[r.p + 10]));
+      r.p += 10;
+      var fl = r.u8();
+      if (fl & 0x80) r.p++;
+      if (fl & 0x02) r.p += 3;
+      if (fl & 0x04) r.strBytes();
+      if (fl & 0x08) r.strBytes();
+    }
+    if (r.left() >= 2) {
+      var n = r.u16();
+      for (i = 0; i < n && r.left() >= 4; i++) { var rid = dv.getUint32(r.p, true); put(r.p, core(rid)); eaten.push(rid); r.p += 4; }
+    }
+    eaten.forEach(forget);
+    return u8;
+  }
+
   var api = {
     CFG: CFG, murmur2: murmur2, rotateKey: rotateKey, xorInPlace: xorInPlace, lz4Block: lz4Block,
     Translator: Translator, findServerBody: findServerBody, bouncerBody: bouncerBody, splitRegionMode: splitRegionMode,
-    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells
+    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells, aliasIds: aliasIds
   };
   root.Late2016 = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -1786,7 +1842,9 @@
   LateSocket.prototype._box = function (idx, onApp, onReady) {
     var self = this, ep = state.endpoint;
     var t = new Translator(ep), world = new World();
-    var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false };
+    var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false, ids: { alias: {}, claimed: {} } };
+    // our cells as the core knows them (ids may be the other connection's, see aliasIds)
+    box.own = function () { return t.ownIds.map(function (id) { var c = box.ids.alias[id]; return c === undefined ? id : c; }); };
     t.normalize = true; // both connections in one frame (see Translator.normalize)
     t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
     t.onCell = onCell;
@@ -1802,10 +1860,12 @@
       for (var i = 0; i < out.toServer.length; i++) ws.send(out.toServer[i]);
       for (var j = 0; j < out.toCore.length; j++) {
         var b = out.toCore[j], op = b[0];
+        var ob = self.boxes[1 - idx];
+        if (op === 16 || op === 32 || op === 18) aliasIds(b, box.ids, ob ? ob.world : null);
         world.apply(b);
         var other = self.boxes[1 - idx], merged = !!(other && self.boxes[idx] === box && self.known);
         if (op === 16) self._toCore(merged ? mergeForCore(b, idx, [self.boxes[0] && self.boxes[0].world, self.boxes[1] && self.boxes[1].world],
-          [self.boxes[0] && self.boxes[0].t.ownIds, self.boxes[1] && self.boxes[1].t.ownIds], self.known, self.owner) : b);
+          [self.boxes[0] && self.boxes[0].own(), self.boxes[1] && self.boxes[1].own()], self.known, self.owner) : b);
         else if (op === 32 || op === 20) self._toCore(b);           // our cells, from either connection
         else if (op === 18) { if (merged) self._resetMerged(idx); else self._toCore(b); }
         else if (op === 64) { if (!merged || idx === 0) self._toCore(b); } // same border for both
@@ -1861,7 +1921,7 @@
     this._toCore(new Uint8Array([18]));
     this.known = {}; this.owner = {};
     if (!other) return;
-    var snap = other.world.snapshot(other.t.ownIds);
+    var snap = other.world.snapshot(other.own());
     for (var i = 0; i < snap.length; i++) {
       var p = snap[i];
       if (p[0] === 49 || p[0] === 50) continue;

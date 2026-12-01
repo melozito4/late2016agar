@@ -394,3 +394,24 @@ test("normalize: two connections with their own map offsets share one frame (bor
     assert.deepStrictEqual([md.getInt32(1, true), md.getInt32(5, true)], [cx + 100, cy + 200]); // back in the server's frame
   }
 });
+
+test("multibox ids: a cell the other connection already shows (same place and size) takes its id", () => {
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  const rec = (id, x, y, size, fl) => [...u32(id), ...u32(x), ...u32(y), size & 255, size >> 8, fl, ...(fl & 2 ? [1, 2, 3] : [])];
+  const w0 = new L.World();
+  w0.apply(Uint8Array.from([16, 0, 0, ...rec(500, -899, -256, 100, 0x03), ...rec(501, 10, 10, 12, 0x02), ...rec(502, 12, 30, 12, 0x02), ...u32(0), 0, 0]));
+  const me = { alias: {}, claimed: {} };
+  // other connection: same virus and the second pellet under its own ids, plus a cell w0 doesn't have
+  const p = L.aliasIds(Uint8Array.from([16, 0, 0, ...rec(9001, -900, -256, 100, 0x03), ...rec(9002, 12, 30, 12, 0x02), ...rec(9003, 3000, 3000, 50, 0x02), ...u32(0), 0, 0]), me, w0);
+  const w1 = new L.World(); w1.apply(p);
+  assert.deepStrictEqual(Object.keys(w1.cells).map(Number).sort((a, b) => a - b), [500, 502, 9003]);
+  // later updates (no colour) keep the alias; eaten cells and removals use it too and forget it
+  const q = L.aliasIds(Uint8Array.from([16, 1, 0, ...u32(9001), ...u32(9002), ...rec(9001, -890, -250, 101, 0x01), ...u32(0), 1, 0, ...u32(9003)]), me, w0);
+  const dv = new DataView(q.buffer);
+  assert.deepStrictEqual([dv.getUint32(3, true), dv.getUint32(7, true), dv.getUint32(11, true)], [500, 502, 500]);
+  assert.strictEqual(dv.getUint32(q.length - 4, true), 9003);
+  assert.deepStrictEqual(me.alias, { 9001: 500 });
+  // own cell (32) through the alias
+  const own = L.aliasIds(Uint8Array.from([32, ...u32(9001)]), me, w0);
+  assert.strictEqual(new DataView(own.buffer).getUint32(1, true), 500);
+});
