@@ -2285,7 +2285,7 @@
       probing = true;
       var t = new Translator(e.ep), ws, done = false;
       function finish() {
-        if (done) return; done = true; probing = false;
+        if (done) return; done = true; probing = false; e.tried = true;
         try { ws.onmessage = ws.onclose = ws.onerror = null; ws.close(); } catch (er) {}
         render(); setTimeout(probeNext, 200);
       }
@@ -2338,7 +2338,7 @@
       if (msg) h += '<div class="late-sv-msg">' + esc(msg) + '</div>';
       list.forEach(function (e, i) {
         var cur = e.ep === state.endpoint;
-        var top = e.top ? (e.top.length ? e.top.slice(0, 3).map(esc).join(", ") : "empty") : "…";
+        var top = e.top ? (e.top.length ? e.top.slice(0, 3).map(esc).join(", ") : "empty") : e.tried ? "no answer" : "…";
         h += '<div class="late-sv' + (cur ? " late-sv-cur" : "") + '" data-ep="' + esc(e.ep) + '" title="' + esc(e.ep) + '">' +
           '<b>' + (i + 1) + '</b> <span class="late-sv-ip">' + esc(shortName(e.ep)) + '</span>' + (cur ? ' <i>playing</i>' : "") +
           '<div class="late-sv-top">' + top + '</div></div>';
