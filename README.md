@@ -25,6 +25,14 @@ userscript or a Chrome extension (Manifest V3).
   the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
 - Unlimited zoom out (settings checkbox "Unlimited zoom"): scroll out as far as you like; off, the
   view stops where 2016 stopped. The server only sends what is near you, so far out the edges are empty.
+- Map border (settings checkbox): the map's edges in pink, drawn by the core's own frame (right after
+  it sets up the map's transform), so it moves with the map and every cell is drawn over it.
+- Full map (settings checkbox, parties only): 15 more connections, no account, spectate in free
+  roam, each parked over its own part of the map (3 columns x 5 rows: a spectator is sent about
+  5100 x 3000 of the 14142 x 14142 map, so 15 cover all of it; a 16th would add nothing). Each one
+  hands the core the cells of its part that your own connections aren't sent (outside their view
+  rectangles), under ids of their own: the whole map on one screen, zoomed out. Turning it off takes
+  them all away. It costs frames: on a fast PC ~240 fps with the whole map in view (~7000 without).
 - Keybinds (settings, click a button and press a key): Macro W (feeds as soon as it's pressed and
   ~40 a second while held, default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
   (40 ms) apart so every split lands. Respawn (default Q, only while a cell of yours is alive, so Q
