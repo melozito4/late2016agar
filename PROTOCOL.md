@@ -142,7 +142,11 @@ function rot(e) {
   mesma ligação se mexe sai do core (sem ficar marcada como morta) até se voltar a mexer.
 - Memória do core: o mundo está no endereço 8; cada célula da lista +588 tem o id em +12 e a posição
   e o tamanho desenhados neste frame em f32 +20/+24/+28 (interpolados em 100 ms de +32/+36/+40 para
-  +44/+48/+52). A borda rosa do multibox lê daqui.
+  +44/+48/+52). A lista +588 é a que a câmara segue: o shim lê-a para apanhar fantasmas.
+- Desenho de uma célula no core: `save`, polígono exterior preenchido com a cor mais escura (a
+  borda), polígono interior com a cor da célula (e a skin recortada nele), nome, `restore`. A borda
+  rosa do multibox é o polígono exterior das células jogadas preenchido a rosa (e com contorno rosa),
+  reconhecido pelo centro e tamanho que o core está a desenhar (memória, acima).
 
 ## 12. Por confirmar
 

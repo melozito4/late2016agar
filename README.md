@@ -30,7 +30,7 @@ userscript or a Chrome extension (Manifest V3).
   same as the first cell's): a second cell on a second connection to the same server and party.
   Play spawns the first cell; Tab ("Switch cell") spawns the second (or a dead one) and gives it the
   mouse, splits and feeds (a split keybind stays with the cell that had the mouse when the key was
-  pressed, even if you switch during a quad split); the cells you're controlling get a pink border (drawn where the core draws them, every frame); the other keeps heading for the last point the mouse gave it. Both cells
+  pressed, even if you switch during a quad split); the cells you're controlling get a pink border (the cell's own border, recoloured as the core draws it); the other keeps heading for the last point the mouse gave it. Both cells
   and what each one sees are on screen together (zoom out to see both fields of view; the camera
   sits between them). Today's server gives every connection its own map offset and its own cell
   ids: both connections are put in one frame (centred on the map's middle) and a cell both see is
@@ -40,10 +40,13 @@ userscript or a Chrome extension (Manifest V3).
   the other lives, play goes on with the other; the menu comes up only when both are dead.
   Both names are pink on the leaderboard. Next to the menu (coins, shop, free coins of the first
   cell's account) a second column, with the same 2016 look, shows the second cell's account:
-  picture, name, level, XP, coins, Free Coins, Shop (skins, to equip) and boosts. A piece of ours that was eaten never comes back from a late
-  update of the other connection, a piece that stops while the rest of its cell moves is taken out (back as soon
-  as it moves), and any cell of ours the core still has but no connection shows is dropped
-  (with `?late_debug=1` the console logs each one as "multibox: ghost").
+  picture, name, level, XP, coins, Free Coins, Shop, skin and boosts. Its Shop, skin and boost
+  buttons open the original 2016 shop for that account (the UI is given that account while its shop
+  is open, and the first one back when it closes). A piece of ours that was eaten never comes back
+  from a late update of the other connection, a piece that stops while the rest of its cell moves
+  is taken out (back as soon as it moves), and the cells the core's camera follows are checked in
+  its memory: one that isn't a live cell of ours leaves within a second (with `?late_debug=1` the
+  console logs each one as "multibox: ghost").
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
   smoother edges and text). The default is Retina (the screen's own resolution).
@@ -92,7 +95,8 @@ The Miniclip Terms forbid unofficial clients: using this can get the account ban
   - `mc/agario.js`: the 2016 Miniclip UI with these patches: config errors are also logged to the
     console; an "Ultra" quality (canvas scale at least 2); the Free Coins window no longer stays on "Processing transaction..." (it only started
     listening for the reply after its opening animation, so a fast reply was lost, and it waited
-    forever when the client thought the bonus wasn't ready, a bug today's site still has).
+    forever when the client thought the bonus wasn't ready, a bug today's site still has); the shop
+    calls `window.__lateShop(open)` when it opens and closes (multibox: the second account's shop).
 - `loader.js` + `manifest.json`: the Chrome extension.
 - `userscript/`: Tampermonkey script (generated) and its `config.json`.
 - `tools/build-userscript.js`: builds the userscript from `shim.js`.
