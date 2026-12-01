@@ -283,6 +283,7 @@
             cv.setFloat32(5, cv.getFloat32(5, true) - this.off.y, true);
           }
         }
+        if (cam.length >= 9) { var cd = new DataView(cam.buffer); this.cam = [cd.getFloat32(1, true), cd.getFloat32(5, true)]; this.camAt = Date.now(); }
         res.toCore.push(cam);
         return;
       }
@@ -2779,17 +2780,19 @@
       return [R[0] + c * w, R[1] + r * h, R[0] + (c + 1) * w, R[1] + (r + 1) * h];
     }
     function inRect(v, x, y) { return x >= v[0] && x < v[2] && y >= v[1] && y < v[3]; }
-    // does one of our own connections show this cell? (its view rectangle while playing, else what
-    // its world has around there)
+    // does one of our own connections show this cell? Its view rectangle while playing; dead or
+    // spectating, the server sends its camera instead: a spectator's view around it (~5000 x 2900)
     function mainSees(x, y, size) {
       var now = Date.now();
       for (var i = 0; i < 2; i++) {
         var b = sock && sock.boxes[i];
         if (!b) continue;
-        var v = b.t.view;
+        var v = b.t.view, c = b.t.cam;
         if (v && now - (b.t.viewAt || 0) < 1500) {
           if (x >= v[0] - size && x <= v[2] + size && y >= v[1] - size && y <= v[3] + size) return true;
-        } else if (b.world.bbox && x >= b.world.bbox[0] && x <= b.world.bbox[2] && y >= b.world.bbox[1] && y <= b.world.bbox[3]) return true;
+        } else if (c && now - (b.t.camAt || 0) < 1500) {
+          if (Math.abs(x - c[0]) <= 2500 + size && Math.abs(y - c[1]) <= 1450 + size) return true;
+        }
       }
       return false;
     }
@@ -2913,13 +2916,6 @@
       // cells that don't move (food) aren't in updates: every half second each spectator checks
       // all of its cells again (our views move over them)
       sweepTimer = setInterval(function () {
-        // our connections' areas when they have no view rectangle (not playing): their cells' extent
-        for (var i = 0; i < 2; i++) {
-          var b = sock && sock.boxes[i]; if (!b) continue;
-          var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, cs = b.world.cells;
-          for (var id in cs) { var c = cs[id]; if (c.x < x0) x0 = c.x; if (c.x > x1) x1 = c.x; if (c.y < y0) y0 = c.y; if (c.y > y1) y1 = c.y; }
-          b.world.bbox = x1 >= x0 ? [x0, y0, x1, y1] : null;
-        }
         specs.forEach(function (sp) { if (sp) push(sp, Object.keys(sp.w.cells).map(Number), null, true); });
       }, 150);
     }
