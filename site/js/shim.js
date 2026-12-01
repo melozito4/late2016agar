@@ -1756,6 +1756,94 @@
     };
   })();
 
+  // ---- unlimited zoom out (option). The 2016 core multiplies its zoom by 0.9 per wheel notch and,
+  // every frame, puts it back to 1 if it went below (the default view is as far out as it goes).
+  // agario.core.js asks window.__lateZoomUnlimited (J table entry 56) before doing that.
+  var ZOOM_KEY = "late2016_zoom";
+  try { window.__lateZoomUnlimited = localStorage.getItem(ZOOM_KEY) === "1"; } catch (e) { window.__lateZoomUnlimited = false; }
+
+  // ---- keybinds: macro W (feed while held), double split (2 splits), quad split (4 splits)
+  var KEYS_KEY = "late2016_keys";
+  var keys = api.keys = { macro: "KeyE", double: "KeyR", quad: "KeyT" };
+  try { var savedKeys = JSON.parse(localStorage.getItem(KEYS_KEY) || "null"); if (savedKeys) for (var kk in keys) if (savedKeys[kk]) keys[kk] = savedKeys[kk]; } catch (e) {}
+  var SPLIT_GAP = 40;  // ms between splits: one per server tick, so every split lands
+  var FEED_GAP = 25;   // ms between ejects while the macro key is held
+  (function () {
+    var feedTimer = null, held = {};
+    function playing() {
+      var t = document.activeElement;
+      if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return false;
+      return !!(window.core && window.MC && MC.isInGame && MC.isInGame());
+    }
+    function splits(n) {
+      for (var i = 0; i < n; i++) (function (i) {
+        setTimeout(function () { try { window.core.split(); } catch (e) {} }, i * SPLIT_GAP);
+      })(i);
+    }
+    function stopFeed() { if (feedTimer) { clearInterval(feedTimer); feedTimer = null; } }
+    window.addEventListener("keydown", function (e) {
+      if (e.code !== keys.macro && e.code !== keys.double && e.code !== keys.quad) return;
+      if (!playing()) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (held[e.code]) return; // key repeat
+      held[e.code] = true;
+      if (e.code === keys.macro) {
+        try { window.core.eject(); } catch (err) {}
+        stopFeed();
+        feedTimer = setInterval(function () { try { window.core.eject(); } catch (err) {} }, FEED_GAP);
+      } else splits(e.code === keys.double ? 2 : 4);
+    }, true);
+    window.addEventListener("keyup", function (e) {
+      held[e.code] = false;
+      if (e.code === keys.macro) stopFeed();
+    }, true);
+    window.addEventListener("blur", function () { held = {}; stopFeed(); });
+  })();
+
+  // settings: the zoom checkbox with the 2016 options, the keybinds under them
+  document.addEventListener("DOMContentLoaded", function () {
+    var opts = document.getElementById("options");
+    if (!opts) return;
+    var lab = document.createElement("label");
+    lab.innerHTML = '<input type="checkbox" id="lateZoom"><span>Unlimited zoom</span>';
+    opts.appendChild(lab);
+    var cb = lab.querySelector("input");
+    cb.checked = !!window.__lateZoomUnlimited;
+    cb.addEventListener("change", function () {
+      window.__lateZoomUnlimited = cb.checked;
+      try { localStorage.setItem(ZOOM_KEY, cb.checked ? "1" : "0"); } catch (e) {}
+    });
+
+    var box = document.createElement("div");
+    box.id = "late-keys";
+    box.style.cssText = "width:100%;display:flex;justify-content:center;gap:6px;margin-top:4px;font-size:12px";
+    var names = { macro: "Macro W", double: "Double split", quad: "Quad split" };
+    function label(code) { return code ? code.replace(/^Key|^Digit/, "") : "none"; }
+    Object.keys(names).forEach(function (k) {
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "btn btn-default btn-xs";
+      var show = function () { b.textContent = names[k] + ": " + label(keys[k]); };
+      show();
+      b.addEventListener("click", function () {
+        b.textContent = names[k] + ": press a key…";
+        var grab = function (e) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          window.removeEventListener("keydown", grab, true);
+          if (e.code !== "Escape") {
+            for (var o in keys) if (o !== k && keys[o] === e.code) keys[o] = ""; // one action per key
+            keys[k] = e.code;
+            try { localStorage.setItem(KEYS_KEY, JSON.stringify(keys)); } catch (err) {}
+          }
+          [].forEach.call(box.querySelectorAll("button"), function (x) { x.__show && x.__show(); });
+        };
+        window.addEventListener("keydown", grab, true);
+      });
+      b.__show = show;
+      box.appendChild(b);
+    });
+    opts.parentNode.insertBefore(box, opts.nextSibling);
+  });
+
   // FPS choice in the settings, under the quality menu
   document.addEventListener("DOMContentLoaded", function () {
     var q = document.getElementById("quality");
