@@ -2338,7 +2338,7 @@
     t.normalize = true; // both connections in one frame (see Translator.normalize)
     t.colorFor = sharedColor;
     // public servers mirror the map per connection: the second one waits for its frame
-    if ((idx !== 0 || restart) && state.mode !== ":party") { t.calibrate = true; box.cal = new World(); }
+    if ((idx !== 0 || restart) && state.mode !== ":party") { t.calibrate = true; box.cal = new World(); box.calSince = Date.now(); }
     t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
     t.onCell = onCell;
     t.onApp = onApp;
@@ -3208,6 +3208,48 @@
     for (var i = 0; i < max; i++) pick.push(out[Math.floor(i * step)]);
     return pick;
   }
+  // A connection that can't find its frame because it doesn't see what ours see (Z on a public
+  // server: it looks at the top player while our cells are elsewhere): free roam (Q), and its camera
+  // sent to where our other cell is. The map's centre is the same in every frame, so only the
+  // mirroring is unknown: each of the 8 is tried in turn (the camera goes there, food comes in, the
+  // frame is found by fitFrames as usual, or the next one is tried).
+  function send19(s, b) { s._sendTo(b, new Uint8Array([19])); }
+  function seekFrame(s, b, scale) {
+    var now = Date.now();
+    if (!b.t.border || now - (b.calSince || now) < 2500) return;
+    // where to look, in the common frame: our other cell, or the other connection's camera
+    var P = null;
+    s.boxes.forEach(function (o) {
+      if (P || !o || o.cal) return;
+      var own = o.own();
+      if (own.length) P = o.world.center(own);
+      if (!P && o.t.cam) P = { x: o.t.cam[0], y: o.t.cam[1] };
+    });
+    if (!P) return;
+    var sk = b.seek;
+    if (!sk) {
+      sk = b.seek = { h: -1, since: 0, near: 0 };
+      s._sendTo(b, new Uint8Array([18])); // free roam
+      log("frame: " + "searching for it in free roam");
+    }
+    var Bk = b.t.border, cx = (Bk[0] + Bk[2]) / 2, cy = (Bk[1] + Bk[3]) / 2;
+    function hyp(h) {
+      var m = XF_MATS[h], sc = scale(m[0]);
+      return { a: m[0], b: m[1], c: m[2], d: m[3], sx: sc[0], sy: sc[1], tx: -sc[0] * (m[0] * cx + m[1] * cy), ty: -sc[1] * (m[2] * cx + m[3] * cy) };
+    }
+    var target = sk.h >= 0 ? xfInv(hyp(sk.h), P.x, P.y) : null;
+    var cam = b.t.camRaw, close = !!(target && cam && Math.abs(cam[0] - target[0]) + Math.abs(cam[1] - target[1]) < 1200);
+    if (close && !sk.near) sk.near = now;
+    // next guess: the camera got there and 1.5 s of food didn't match, or it never got there in 6 s
+    if (sk.h < 0 || (sk.near && now - sk.near > 1500) || now - sk.since > 6000) {
+      sk.h = (sk.h + 1) % XF_MATS.length; sk.since = now; sk.near = 0;
+      target = xfInv(hyp(sk.h), P.x, P.y);
+    }
+    var a = new Uint8Array(13), dv = new DataView(a.buffer);
+    a[0] = 16; dv.setInt32(1, Math.round(target[0]), true); dv.setInt32(5, Math.round(target[1]), true);
+    s._sendTo(b, a); // no frame yet: the mouse goes out as it is (its own frame)
+  }
+  api.seekFrame = seekFrame;
   var calibTurn = 0;
   setInterval(function () {
     var s = state.socket;
@@ -3215,19 +3257,20 @@
     // the common frame is the first box 0's: its border's size is the reference (kept for a restart)
     if (!s.refBorder && s.boxes[0] && !s.boxes[0].cal && s.boxes[0].t.border) s.refBorder = s.boxes[0].t.border.slice();
     var pend = [];
-    s.boxes.forEach(function (b, i) { if (b && b.cal) pend.push({ w: b.cal, t: b.t, done: b.calibrated, name: "cell " + (i + 1) }); });
+    s.boxes.forEach(function (b, i) { if (b && b.cal) pend.push({ w: b.cal, t: b.t, done: b.calibrated, name: "cell " + (i + 1), box: b }); });
     fullmap.pending().forEach(function (sp) { pend.push({ w: sp.cal, t: sp.t, done: sp.calibrated, name: "spectator " + (sp.k + 1) }); });
     if (!pend.length) return;
     var worlds = s.boxes.filter(function (b) { return b && !b.cal; }).map(function (b) { return b.world; });
     var known = foodOf(worlds.concat(fullmap.framedWorlds()), 700);
     var p = pend[calibTurn++ % pend.length], raw = foodOf([p.w], 350);
-    if (known.length < 20 || raw.length < 20) return;
     // the map's size here over its size there, per axis of ours (a quarter turn swaps them)
     var B0 = s.refBorder, Bk = p.t.border;
     if (!B0 || !Bk) return;
     var W0 = B0[2] - B0[0], H0 = B0[3] - B0[1], Wk = Bk[2] - Bk[0], Hk = Bk[3] - Bk[1];
-    var xf = fitFrames(known, raw, 20, function (a) { return a ? [W0 / Wk, H0 / Hk] : [W0 / Hk, H0 / Wk]; });
-    if (!xf) return;
+    var scale = function (a) { return a ? [W0 / Wk, H0 / Hk] : [W0 / Hk, H0 / Wk]; };
+    var xf = known.length >= 20 && raw.length >= 20 ? fitFrames(known, raw, 20, scale) : null;
+    if (!xf) { if (p.box) seekFrame(s, p.box, scale); return; }
+    if (p.box && p.box.seek) { p.box.seek = null; send19(s, p.box); } // free roam off
     log("frame found for " + p.name + ": [" + [xf.a, xf.b, xf.c, xf.d].join(",") + "] x (" + xf.sx.toFixed(4) + ", " + xf.sy.toFixed(4) + ") + (" + xf.tx + ", " + xf.ty + "), " + xf.n + " food matched (next best " + xf.next + ")");
     p.done(xf);
   }, 300);
