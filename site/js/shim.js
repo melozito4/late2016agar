@@ -1080,12 +1080,12 @@
     while (r.left() >= 4) {
       var id = r.u32(); if (!id) break;
       var x = r.i32(), y = r.i32(); r.p += 2;
-      var fl = r.u8();
+      var fl = r.u8(), rgb = null;
       if (fl & 0x80) r.p++;
-      if (fl & 0x02) r.p += 3;
+      if (fl & 0x02) { rgb = u8.slice(r.p, r.p + 3); r.p += 3; }
       if (fl & 0x04) r.strBytes();
       if (fl & 0x08) r.strBytes();
-      cells.push({ id: id, x: x, y: y });
+      cells.push({ id: id, x: x, y: y, rgb: rgb });
     }
     if (r.left() >= 2) { var n = r.u16(); for (i = 0; i < n && r.left() >= 4; i++) gone.push(r.u32()); }
     return { cells: cells, gone: gone };
@@ -2258,10 +2258,7 @@
     this.boxes = [];
     this.active = 0;
     state.socket = this;
-    var b0 = this._box(0, onAccountMessage, function (t, res) {
-      if (acct.token && !acct.kicked && !acct.refused) { res.toServer.push(t.sendApp(Account.loginRequest(acct.provider, acct.token))); log("login sent (" + acct.provider + ")"); }
-    });
-    this._t = b0.t; this._ws = b0.ws;
+    var b0 = this._box0(false);
     b0.ws.onopen = function () {
       Translator.handshake().forEach(function (p) { b0.ws.send(p); });
       self.readyState = 1;
@@ -2274,6 +2271,20 @@
         self._sendTo(b0, new Uint8Array([1]));
       }
     };
+  }
+  LateSocket.CONNECTING = 0; LateSocket.OPEN = 1; LateSocket.CLOSING = 2; LateSocket.CLOSED = 3;
+
+  // box 0: the first cell's connection (its account logs in; when it closes, the whole socket
+  // closes). restart: a new one for the first cell while the second plays on (Z, see restartBox)
+  LateSocket.prototype._box0 = function (restart) {
+    var self = this;
+    var b0 = this._box(0, onAccountMessage, function (t, res) {
+      // a restarted one on a public server looks at the top player first, to find its frame
+      if (t.calibrate) t.fromCore(new Uint8Array([1])).toServer.forEach(function (p) { res.toServer.push(p); });
+      if (acct.token && !acct.kicked && !acct.refused) { res.toServer.push(t.sendApp(Account.loginRequest(acct.provider, acct.token))); log("login sent (" + acct.provider + ")"); }
+    }, restart);
+    this._t = b0.t; this._ws = b0.ws;
+    if (restart) b0.ws.onopen = function () { Translator.handshake().forEach(function (p) { b0.ws.send(p); }); };
     b0.ws.onerror = function () { self._fire("error", { type: "error" }); };
     b0.ws.onclose = function (e) {
       self.readyState = 3;
@@ -2282,11 +2293,41 @@
       if (state.socket === self) fullmap.stop();
       self._fire("close", { type: "close", code: e.code, reason: e.reason, wasClean: e.wasClean });
     };
-  }
-  LateSocket.CONNECTING = 0; LateSocket.OPEN = 1; LateSocket.CLOSING = 2; LateSocket.CLOSED = 3;
+    return b0;
+  };
+  // Z with multibox: only the cell being played gets a new connection (and spawns again, with the
+  // same nick); the other cell plays on. Its old cells leave the screen.
+  LateSocket.prototype.restartBox = function (idx) {
+    var self = this, old = this.boxes[idx], other = this.boxes[1 - idx];
+    if (this.readyState !== 1 || !old || !other || other.cal) return false;
+    var spawn = multibox.spawnPacket(), wasActive = this.active === idx;
+    if (!this.refBorder && this.boxes[0] && !this.boxes[0].cal && this.boxes[0].t.border) this.refBorder = this.boxes[0].t.border.slice();
+    var gone = old.own();
+    log("restart cell", idx + 1, "(" + gone.length + " cells)");
+    if (idx === 1) {
+      this._closeBox(1);
+      if (gone.length) this._dropFromCore(gone, true);
+      multibox.attach(this);
+    } else {
+      this._closeBox(0);
+      if (gone.length) this._dropFromCore(gone, true);
+      // the core now holds the second connection's world
+      var known = this.known = {}, owner = this.owner = {};
+      for (var id in other.world.cells) { known[id] = 1; owner[id] = 1; }
+      this._box0(true);
+    }
+    var nb = this.boxes[idx], t0 = Date.now();
+    (function wait() {
+      if (state.socket !== self || self.boxes[idx] !== nb || Date.now() - t0 > 15000) return;
+      if (nb.ws.readyState !== 1 || !nb.t.ready || nb.cal) { setTimeout(wait, 100); return; }
+      if (spawn) self._sendTo(nb, spawn);
+      if (wasActive) self.switchTo(idx);
+    })();
+    return true;
+  };
 
   // a connection to the current game server: socket + translator + a copy of its world
-  LateSocket.prototype._box = function (idx, onApp, onReady) {
+  LateSocket.prototype._box = function (idx, onApp, onReady, restart) {
     var self = this, ep = state.endpoint;
     var t = new Translator(ep), world = new World();
     var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false, ids: { alias: {}, claimed: {} } };
@@ -2297,7 +2338,7 @@
     t.normalize = true; // both connections in one frame (see Translator.normalize)
     t.colorFor = sharedColor;
     // public servers mirror the map per connection: the second one waits for its frame
-    if (idx !== 0 && state.mode !== ":party") { t.calibrate = true; box.cal = new World(); }
+    if ((idx !== 0 || restart) && state.mode !== ":party") { t.calibrate = true; box.cal = new World(); }
     t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
     t.onCell = onCell;
     t.onApp = onApp;
@@ -2396,14 +2437,16 @@
       (this.ownEver || (this.ownEver = {}))[oid] = 1; // on the core's own-id list until 20/18
     } else if (op === 18 || op === 20) {
       this.coreOwn = {}; this.ownEver = {}; this.track = {}; this.stuck = {};
-      if (op === 18) { this.dead = {}; this.coreCells = {}; fullmap.onCoreReset(); }
+      if (op === 18) { this.dead = {}; this.coreCells = {}; this.coreRgb = {}; fullmap.onCoreReset(); }
     } else if (op === 16) {
       // what the core holds (any cell), and where our cells were last sent (see stuckOwn)
       var up = cellUpdates(b), cc = this.coreCells || (this.coreCells = {}), tr = this.track || (this.track = {});
+      var crgb = this.coreRgb || (this.coreRgb = {}); // the colour the core draws each cell in (see ringTargets)
       var st = this.stuck || (this.stuck = {}), ever = this.ownEver || {}, now = Date.now(), again = [];
-      up.gone.forEach(function (g) { delete co[g]; delete cc[g]; delete tr[g]; });
+      up.gone.forEach(function (g) { delete co[g]; delete cc[g]; delete tr[g]; delete crgb[g]; });
       up.cells.forEach(function (c) {
         cc[c.id] = 1;
+        if (c.rgb) crgb[c.id] = c.rgb;
         var s = st[c.id];
         if (s) {
           // a stuck piece sent again: out again while it stays where it was, back once it moves
@@ -2909,7 +2952,8 @@
       if (!alive(b)) s._sendTo(b, spawnPacket);
       return true;
     }
-    return { cfg: cfg, active: active, attach: attach, spawnSecond: spawnSecond, onSpawn: onSpawn, onDeath: onDeath, onSwitch: onSwitch, swap: swap, set: set,
+    return { cfg: cfg, active: active, attach: attach, spawnSecond: spawnSecond,
+      spawnPacket: function () { return spawnPacket ? new Uint8Array(spawnPacket) : null; }, onSpawn: onSpawn, onDeath: onDeath, onSwitch: onSwitch, swap: swap, set: set,
       user2: function () { return user2; },
       // tests: the second account's column with made-up data (nothing is sent)
       testUser2: function (u) { user2 = u; renderPanel2(); } };
@@ -3167,18 +3211,19 @@
   var calibTurn = 0;
   setInterval(function () {
     var s = state.socket;
-    if (!s || s.readyState !== 1 || !s.boxes[0]) return;
+    if (!s || s.readyState !== 1) return;
+    // the common frame is the first box 0's: its border's size is the reference (kept for a restart)
+    if (!s.refBorder && s.boxes[0] && !s.boxes[0].cal && s.boxes[0].t.border) s.refBorder = s.boxes[0].t.border.slice();
     var pend = [];
-    if (s.boxes[1] && s.boxes[1].cal) pend.push({ w: s.boxes[1].cal, t: s.boxes[1].t, done: s.boxes[1].calibrated, name: "cell 2" });
+    s.boxes.forEach(function (b, i) { if (b && b.cal) pend.push({ w: b.cal, t: b.t, done: b.calibrated, name: "cell " + (i + 1) }); });
     fullmap.pending().forEach(function (sp) { pend.push({ w: sp.cal, t: sp.t, done: sp.calibrated, name: "spectator " + (sp.k + 1) }); });
     if (!pend.length) return;
-    var worlds = [s.boxes[0].world];
-    if (s.boxes[1] && !s.boxes[1].cal) worlds.push(s.boxes[1].world);
+    var worlds = s.boxes.filter(function (b) { return b && !b.cal; }).map(function (b) { return b.world; });
     var known = foodOf(worlds.concat(fullmap.framedWorlds()), 700);
     var p = pend[calibTurn++ % pend.length], raw = foodOf([p.w], 350);
     if (known.length < 20 || raw.length < 20) return;
     // the map's size here over its size there, per axis of ours (a quarter turn swaps them)
-    var B0 = s.boxes[0].t.border, Bk = p.t.border;
+    var B0 = s.refBorder, Bk = p.t.border;
     if (!B0 || !Bk) return;
     var W0 = B0[2] - B0[0], H0 = B0[3] - B0[1], Wk = Bk[2] - Bk[0], Hk = Bk[3] - Bk[1];
     var xf = fitFrames(known, raw, 20, function (a) { return a ? [W0 / Wk, H0 / Hk] : [W0 / Hk, H0 / Wk]; });
@@ -3418,7 +3463,10 @@
       try { cells = coreCells(); } catch (e) { cells = null; }
       if (!cells) return null;
       cells = cells.filter(function (c) { return mine[c.id]; });
-      cells.forEach(function (c) { var w = box.world.cells[c.id]; c.dark = darker(w && w.rgb); });
+      // the colour the core got for the cell: from whichever connection showed it first (public
+      // servers colour our cells differently on each connection), else this connection's
+      var crgb = s.coreRgb || {};
+      cells.forEach(function (c) { var w = box.world.cells[c.id]; c.dark = darker(crgb[c.id] || (w && w.rgb)); });
       return cells.length ? { cells: cells, F: f32() } : null;
     }
     function u32() { var M = window.Module; return M && M.HEAPU8 ? (M.__u32 && M.__u32.buffer === M.HEAPU8.buffer ? M.__u32 : (M.__u32 = new Uint32Array(M.HEAPU8.buffer))) : null; }
@@ -3543,6 +3591,8 @@
   // the second cell comes back too if it was alive.
   function respawn() {
     var s = state.socket;
+    // multibox with both connections: only the cell being played starts again
+    if (s && multibox.active() && s.boxes[0] && s.boxes[1] && s.restartBox(s.active)) return true;
     if (!s || !state.coreUrl || !window.core || typeof window.core.connect !== "function") return false;
     var b0 = s.boxes[0], b1 = s.boxes[1];
     var nick = (b0 && b0.t.nick) || "", again2 = !!(b1 && b1.t.ownIds.length);

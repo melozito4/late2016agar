@@ -582,7 +582,7 @@ test("cellUpdates: cells with positions, eaten and removed ids", () => {
   const b = Uint8Array.from([16, 1, 0, ...u32(5), ...u32(6),
     ...u32(7), ...u32(-10 >>> 0), ...u32(20), 30, 0, 0x02, 1, 2, 3,
     ...u32(0), 1, 0, ...u32(8)]);
-  assert.deepStrictEqual(L.cellUpdates(b), { cells: [{ id: 7, x: -10, y: 20 }], gone: [6, 8] });
+  assert.deepStrictEqual(L.cellUpdates(b), { cells: [{ id: 7, x: -10, y: 20, rgb: Uint8Array.from([1, 2, 3]) }], gone: [6, 8] });
 });
 
 test("stuckOwn: a piece that stopped while the rest of its connection moves", () => {
