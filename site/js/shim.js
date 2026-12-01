@@ -868,6 +868,25 @@
   // Disconnect reason 3: the same account logged in on another socket (e.g. a second tab).
   // Both tabs would keep reconnecting and kicking each other, so this one stays a guest
   // until the user logs in here again.
+  // Disconnect reasons that mean "this login isn't accepted" (today's client: 9 unreachable realm,
+  // 11 not authorized by realm, 12 bad request). The server closes the connection right after; the
+  // next one plays as a guest instead of sending the same login again (a reconnect loop).
+  var LOGIN_REFUSED = { 9: "unreachable realm", 11: "not authorized by realm", 12: "bad request" };
+  function onLoginRefused(reason) {
+    var p = acct.provider;
+    acct.refused = LOGIN_REFUSED[reason];
+    var $ = window.jQuery;
+    if ($) {
+      $("#helloContainer").attr("data-logged-in", "0").attr("data-has-account-data", "0");
+      $(".agario-profile-name").text("Login refused (" + p + ")");
+      $(".agario-profile-picture").attr("src", "mc/img/profilepic_guest.png");
+    }
+    menu.update();
+    setTimeout(function () {
+      alert("agar.io's server refused the " + p + " login (" + acct.refused + "). You're playing as a guest; try the other login.");
+    }, 0);
+  }
+
   function onLoggedInElsewhere() {
     acct.kicked = true;
     var $ = window.jQuery; if (!$) return;
@@ -878,7 +897,7 @@
   }
 
   function sendLogin() {
-    if (!acct.token || !acct.provider || acct.kicked) return;
+    if (!acct.token || !acct.provider || acct.kicked || acct.refused) return;
     if (sendAccount(Account.loginRequest(acct.provider, acct.token))) log("login sent (" + acct.provider + ")");
   }
 
@@ -929,6 +948,7 @@
         var reason = d[1] ? d[1][0] : 0;
         console.warn("[late2016] account server disconnect, reason", reason);
         if (reason === 3) onLoggedInElsewhere();
+        else if (LOGIN_REFUSED[reason]) onLoginRefused(reason);
       } else log("account message type", type);
     }).catch(function (e) { console.warn("[late2016] account message", e); });
   }
@@ -1129,7 +1149,7 @@
 
   function setToken(provider, token, picture) {
     if (!token) return;
-    acct.provider = provider; acct.token = token; acct.kicked = false;
+    acct.provider = provider; acct.token = token; acct.kicked = false; acct.refused = null;
     if (picture) acct.picture = picture;
     try { localStorage.setItem(AUTH_KEY, provider); } catch (e) {}
     sendLogin();
@@ -1393,7 +1413,7 @@
   }
   own("facebookLogin", function () {
     if (!window.FB) { alert("Facebook didn't load. Check that it isn't blocked (adblock, privacy mode) and reload."); return; }
-    window.FB.login(onFacebook, { scope: "public_profile" });
+    window.FB.login(onFacebook, { scope: "public_profile,email,user_friends", auth_type: "rerequest" });
   });
 
   // Google (gapi.auth2, like today's agar.io)
@@ -1626,7 +1646,7 @@
     this.active = 0;
     state.socket = this;
     var b0 = this._box(0, onAccountMessage, function (t, res) {
-      if (acct.token && !acct.kicked) { res.toServer.push(t.sendApp(Account.loginRequest(acct.provider, acct.token))); log("login sent (" + acct.provider + ")"); }
+      if (acct.token && !acct.kicked && !acct.refused) { res.toServer.push(t.sendApp(Account.loginRequest(acct.provider, acct.token))); log("login sent (" + acct.provider + ")"); }
     });
     this._t = b0.t; this._ws = b0.ws;
     b0.ws.onopen = function () {
@@ -1740,7 +1760,7 @@
   var multibox = api.multibox = (function () {
     var cfg = { on: false, account: "guest" };
     try { var s = JSON.parse(localStorage.getItem(MB_KEY) || "null"); if (s) { cfg.on = !!s.on; cfg.account = s.account || "guest"; } } catch (e) {}
-    var spawnPacket = null, token2 = null, user2 = null, kicked2 = false, indicator = null;
+    var spawnPacket = null, token2 = null, user2 = null, kicked2 = false, refused2 = null, indicator = null;
 
     function save() { try { localStorage.setItem(MB_KEY, JSON.stringify(cfg)); } catch (e) {} }
     function sock() { var s = state.socket; return s && s.readyState === 1 ? s : null; }
@@ -1757,7 +1777,7 @@
           var ar = FB.getAuthResponse && FB.getAuthResponse();
           if (ar && ar.accessToken) return Promise.resolve(ar.accessToken);
           return new Promise(function (res) {
-            FB.login(function (r2) { res(r2 && r2.authResponse ? r2.authResponse.accessToken : null); }, { scope: "public_profile" });
+            FB.login(function (r2) { res(r2 && r2.authResponse ? r2.authResponse.accessToken : null); }, { scope: "public_profile,email,user_friends", auth_type: "rerequest" });
           });
         }
         return new Promise(function (res) {
@@ -1775,7 +1795,7 @@
     }
 
     function sendLogin2(box) {
-      if (!token2 || kicked2 || !box.t.ready || box.ws.readyState !== 1) return;
+      if (!token2 || kicked2 || refused2 || !box.t.ready || box.ws.readyState !== 1) return;
       box.ws.send(box.t.sendApp(Account.loginRequest(cfg.account, token2)));
       log("cell 2 login sent (" + cfg.account + ")");
     }
@@ -1794,7 +1814,14 @@
             if (u) { user2 = u; log("cell 2 logged in as", u.name); updateIndicator(); }
           } else if (type === 20) {
             var d = req[20] ? pbDecode(req[20][0]) : {};
-            if ((d[1] && d[1][0]) === 3) { kicked2 = true; console.warn("[late2016] cell 2: that account logged in elsewhere; cell 2 plays as a guest"); }
+            var why = d[1] ? d[1][0] : 0;
+            if (why === 3) { kicked2 = true; console.warn("[late2016] cell 2: that account logged in elsewhere; cell 2 plays as a guest"); }
+            else if (LOGIN_REFUSED[why]) {
+              // the server closes the connection after this: reconnect as a guest, don't retry the login
+              refused2 = LOGIN_REFUSED[why];
+              console.warn("[late2016] cell 2: " + cfg.account + " login refused by the server (" + refused2 + "); cell 2 plays as a guest");
+            }
+            updateIndicator();
           }
         }).catch(function () {});
       };
@@ -1803,7 +1830,7 @@
     function attach(s) {
       if (!cfg.on || s.boxes[1] || s.readyState !== 1) return;
       var box = s._box(1, null, function (t, res) {
-        if (token2 && !kicked2) { res.toServer.push(t.sendApp(Account.loginRequest(cfg.account, token2))); log("cell 2 login sent (" + cfg.account + ")"); }
+        if (token2 && !kicked2 && !refused2) { res.toServer.push(t.sendApp(Account.loginRequest(cfg.account, token2))); log("cell 2 login sent (" + cfg.account + ")"); }
       });
       box.t.onApp = onApp2(box);
       box.ws.onopen = function () {
@@ -1878,7 +1905,8 @@
       indicator.style.display = cfg.on ? "" : "none";
       indicator.textContent = "Cell " + (a + 1) + "/2 · " + who;
       var st = document.getElementById("lateMultiboxStatus");
-      if (st) st.textContent = cfg.account === "guest" ? "" : user2 && !kicked2 ? "✓ " + user2.name : token2 ? "logging in…" : "not logged in";
+      if (st) st.textContent = cfg.account === "guest" ? "" : refused2 ? "refused by agar.io: " + refused2 : kicked2 ? "logged in elsewhere" :
+        user2 ? "✓ " + user2.name : token2 ? "logging in…" : "not logged in";
     }
     document.addEventListener("DOMContentLoaded", function () {
       indicator = document.createElement("div");
@@ -1895,7 +1923,7 @@
       cfg.on = !!on;
       save();
       var s = state.socket;
-      if (changedAccount || force) { token2 = null; kicked2 = false; user2 = null; }
+      if (changedAccount || force) { token2 = null; kicked2 = false; refused2 = null; user2 = null; }
       if (cfg.account !== "guest" && !token2) {
         getToken(!!interactive).then(function (tk) {
           token2 = tk;
