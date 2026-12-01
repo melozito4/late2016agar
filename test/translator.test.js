@@ -241,6 +241,40 @@ test("account requests: equip skin, free coins, boost, wallet updates", () => {
   assert.deepStrictEqual(L.Account.walletUpdates(wu), [{ productId: "coin", amount: 1300 }]);
 });
 
+test("multibox world copy: apply cell updates, then rebuild them for a cleared core", () => {
+  const w = new L.World();
+  const name = (t) => Buffer.from(t + " ").toString("hex");
+  // cell 7 (ours): colour + name; cell 9: colour + skin; then 9 moves (flags 0); 5 eats 3; 11 removed
+  w.apply(hex("40" + "00".repeat(32)));
+  w.apply(hex("10" + "0000" + "07000000" + "0a000000" + "f6ffffff" + "2000" + "0a" + "aabbcc" + name("bob")
+    + "09000000" + "01000000" + "02000000" + "3000" + "06" + "112233" + name("%banana")
+    + "03000000" + "00000000" + "00000000" + "0500" + "02" + "010203"
+    + "0b000000" + "00000000" + "00000000" + "0500" + "02" + "040506" + "00000000" + "0000"));
+  w.apply(hex("10" + "0100" + "09000000" + "03000000" + "09000000" + "64000000" + "c8000000" + "3100" + "00" + "00000000" + "0100" + "0b000000"));
+  assert.deepStrictEqual(Object.keys(w.cells).sort(), ["7", "9"]);
+  assert.strictEqual(w.cells[9].x, 100);
+  assert.strictEqual(Buffer.from(w.cells[9].skin).toString(), "%banana");
+  assert.deepStrictEqual(w.center([7]), { x: 10, y: -10 });
+  const snap = w.snapshot([7]);
+  assert.strictEqual(snap[0][0], 64);
+  assert.strictEqual(snap[1][0], 16);
+  assertParses2016(snap[1]);
+  const again = new L.World(); again.apply(snap[1]);
+  assert.strictEqual(Buffer.from(again.cells[7].name).toString(), "bob");
+  assert.deepStrictEqual(Array.from(again.cells[9].rgb), [0x11, 0x22, 0x33]);
+  assert.strictEqual(again.cells[9].size, 49);
+  assert.strictEqual(L.pbDecode ? snap[2][0] : 0, 32); // our cell
+  w.apply(hex("12"));
+  assert.deepStrictEqual(Object.keys(w.cells), []);
+});
+
+test("leaderboard: our player id without the 0x08 flag still counts as us", () => {
+  const t = new L.Translator("x/y");
+  t.nick = "me"; t.ownIds = [42]; t.playerId = 777;
+  const out = t._leaderboard(hex("35" + "06" + "416c6900" + "05000000" + "04" + "09030000"));
+  assert.strictEqual(toHex(out), "31" + "02000000" + "00000000" + "416c6900" + "2a000000" + "6d6500");
+});
+
 // Mirrors jc() in the 2016 core (agario.core.pretty.js.js:4560).
 function assertParses2016(u8) {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);

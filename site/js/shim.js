@@ -365,7 +365,9 @@
       var fl = r.u8(), name = null, id = 0;
       if (fl & 0x02) name = r.strBytes();
       if (fl & 0x04) { if (r.left() < 4) break; id = r.u32(); }
-      if (fl & 0x08) { name = utf8enc ? utf8enc.encode(this.nick) : []; id = this.ownIds[this.ownIds.length - 1] || 1; }
+      // us: flagged 0x08, or (seen on today's servers) just our player id (ext & 0x04 bytes on our cells)
+      var me = (fl & 0x08) || (id && this.playerId && id === this.playerId);
+      if (me) { fl |= 0x08; name = utf8enc ? utf8enc.encode(this.nick) : []; id = this.ownIds[this.ownIds.length - 1] || 1; }
       else if (fl & 0x04) {
         if (name) this.lbNames[id] = name; else name = this.lbNames[id];
       }
@@ -543,10 +545,73 @@
     }
   };
 
+  // World: what one connection's 2016 core would know, built from the packets the translator
+  // produces for the core (2016 format). Multibox uses it to hand the core the other
+  // connection's world in one go when switching cells (the core only gets full cell data -
+  // colour, skin, name - the first time it sees a cell).
+  function World() { this.reset(); this.border = null; this.board = null; this.teams = null; }
+  World.prototype.reset = function () { this.cells = {}; };
+  World.prototype.apply = function (u8) {
+    var op = u8[0];
+    if (op === 18) { this.reset(); return; }
+    if (op === 64) { this.border = new Uint8Array(u8); return; }
+    if (op === 49) { this.board = new Uint8Array(u8); return; }
+    if (op === 50) { this.teams = new Uint8Array(u8); return; }
+    if (op !== 16) return;
+    var r = new Reader(u8, 1), dv = r.v, cells = this.cells;
+    var eat = r.u16();
+    for (var i = 0; i < eat; i++) { r.p += 4; delete cells[r.u32()]; }
+    while (r.left() >= 4) {
+      var id = r.u32(); if (!id) break;
+      var c = cells[id] || (cells[id] = { flags: 0, rgb: null, skin: null, name: null });
+      c.x = dv.getInt32(r.p, true); c.y = dv.getInt32(r.p + 4, true); c.size = dv.getUint16(r.p + 8, true);
+      r.p += 10;
+      var fl = r.u8();
+      if (fl & 0x80) r.p++;
+      c.flags = fl & 0x31; // virus, agitated, ejected mass
+      if (fl & 0x02) { c.rgb = u8.slice(r.p, r.p + 3); r.p += 3; }
+      if (fl & 0x04) c.skin = r.strBytes().slice();
+      if (fl & 0x08) c.name = r.strBytes().slice();
+    }
+    if (r.left() >= 2) {
+      var n = r.u16();
+      for (var k = 0; k < n && r.left() >= 4; k++) delete cells[r.u32()];
+    }
+  };
+  // packets that rebuild this world in a core that was just cleared (op 18): border, every
+  // cell with its colour/skin/name, then our cells (32), leaderboard / teams pie
+  World.prototype.snapshot = function (ownIds) {
+    var out = [];
+    if (this.border) out.push(new Uint8Array(this.border));
+    var w = new Writer().u8(16).u8(0).u8(0), cells = this.cells;
+    for (var id in cells) {
+      var c = cells[id], fl = c.flags | 0x02 | (c.skin && c.skin.length ? 0x04 : 0) | (c.name && c.name.length ? 0x08 : 0);
+      w.u32(+id).u32(c.x | 0).u32(c.y | 0).u8(c.size & 255).u8((c.size >> 8) & 255).u8(fl);
+      w.bytes(c.rgb || [128, 128, 128]);
+      if (fl & 0x04) w.bytes(c.skin).u8(0);
+      if (fl & 0x08) w.bytes(c.name).u8(0);
+    }
+    w.u32(0).u8(0).u8(0);
+    out.push(w.out());
+    (ownIds || []).forEach(function (oid) { if (cells[oid]) out.push(new Writer().u8(32).u32(oid).out()); });
+    if (this.board) out.push(new Uint8Array(this.board));
+    if (this.teams) out.push(new Uint8Array(this.teams));
+    return out;
+  };
+  // where our cells are (average weighted by size), to keep an idle cell still
+  World.prototype.center = function (ownIds) {
+    var sx = 0, sy = 0, sw = 0;
+    for (var i = 0; i < ownIds.length; i++) {
+      var c = this.cells[ownIds[i]]; if (!c) continue;
+      sx += c.x * c.size; sy += c.y * c.size; sw += c.size;
+    }
+    return sw ? { x: Math.round(sx / sw), y: Math.round(sy / sw) } : null;
+  };
+
   var api = {
     CFG: CFG, murmur2: murmur2, rotateKey: rotateKey, xorInPlace: xorInPlace, lz4Block: lz4Block,
     Translator: Translator, findServerBody: findServerBody, bouncerBody: bouncerBody, splitRegionMode: splitRegionMode,
-    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook
+    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World
   };
   root.Late2016 = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -753,15 +818,22 @@
     if (kind === "skin") {
       var e = skins.book.byName[s];
       if (e) { if (coreRegister(null, s, e.url, 2, e.color)) skins.registered[key] = 2; return; }
-      if (s.charAt(0) === "%") { // custom skin
+      var id = "skin_" + s.slice(1), known = skins.book.byProduct[id];
+      // Animated (spine) skins have no still image. Left unregistered, the core ignores the skin
+      // string and draws the plain cell in the colour the server sends. (They used to fall through
+      // to the custom-skin path below: a made-up URL registered with colour 0 drew them black.)
+      if (known && known.spine) { skins.registered[key] = 3; return; }
+      if (s.charAt(0) === "%" && !known) { // custom skin: only when its .meta exists
         skins.registered[key] = 1;
-        var id = "skin_" + s.slice(1);
         fetch(CUSTOM_SKINS + id + ".meta").then(function (r) { return r.ok ? r.text() : ""; }).then(function (meta) {
           var m = /<key>color<\/key>\s*<(?:integer|string)>([^<]+)</.exec(meta);
-          var color = m ? (parseInt(m[1], m[1].indexOf("0x") === 0 ? 16 : 10) || 0) : 0;
+          if (!m) { skins.registered[key] = 3; return; } // not a custom skin either: plain cell
+          var color = parseInt(m[1], m[1].indexOf("0x") === 0 ? 16 : 10) || 0;
           if (coreRegister(null, s, CUSTOM_SKINS + id + ".png", 2, color)) skins.registered[key] = 2;
-        }).catch(function () { coreRegister(null, s, CUSTOM_SKINS + id + ".png", 2, 0); });
+        }).catch(function () { skins.registered[key] = 3; });
+        return;
       }
+      skins.registered[key] = 3;
       return;
     }
     var f = skins.book.free[s.toLowerCase()];
@@ -1540,57 +1612,114 @@
   // ---- WebSocket replacement used by the 2016 core
   var RealWS = window.WebSocket;
 
+  // One socket as the 2016 core sees it. Behind it: one connection ("box") to the game server,
+  // or two with multibox. The core only ever sees the active box's world; what it sends (mouse,
+  // split, eject, spawn) goes to the active box. Box 0 is the connection the core asked for; its
+  // translator and socket stay at _t / _ws (the account code sends through them).
   function LateSocket(url) {
     var self = this;
     this.url = url; this.protocol = ""; this.extensions = ""; this.bufferedAmount = 0;
     this.binaryType = "arraybuffer"; this.readyState = 0;
     this.onopen = this.onmessage = this.onclose = this.onerror = null;
     this._ls = {};
-    var ep = state.endpoint;
-    var t = this._t = new Translator(ep);
-    t.onCaptcha = function () {
-      console.warn("[late2016] server asked for a captcha (session rejected).");
-    };
-    t.onCell = onCell;
-    t.onApp = onAccountMessage;
-    t.onReady = function (res) {
-      if (acct.token && !acct.kicked) { res.toServer.push(t.sendApp(Account.loginRequest(acct.provider, acct.token))); log("login sent (" + acct.provider + ")"); }
-    };
+    this.boxes = [];
+    this.active = 0;
     state.socket = this;
-    var full = "wss://" + ep + (state.partyToken ? "?party_id=" + encodeURIComponent(state.partyToken) : "");
-    log("connect", full);
-    var ws = this._ws = new RealWS(full);
-    ws.binaryType = "arraybuffer";
-    ws.onopen = function () {
-      Translator.handshake().forEach(function (p) { ws.send(p); });
+    var b0 = this._box(0, onAccountMessage, function (t, res) {
+      if (acct.token && !acct.kicked) { res.toServer.push(t.sendApp(Account.loginRequest(acct.provider, acct.token))); log("login sent (" + acct.provider + ")"); }
+    });
+    this._t = b0.t; this._ws = b0.ws;
+    b0.ws.onopen = function () {
+      Translator.handshake().forEach(function (p) { b0.ws.send(p); });
       self.readyState = 1;
       self._fire("open", { type: "open" });
+      multibox.attach(self);
     };
+    b0.ws.onerror = function () { self._fire("error", { type: "error" }); };
+    b0.ws.onclose = function (e) {
+      self.readyState = 3;
+      log("closed", e.code, e.reason, JSON.stringify(b0.t.stats));
+      self._closeBox(1);
+      self._fire("close", { type: "close", code: e.code, reason: e.reason, wasClean: e.wasClean });
+    };
+  }
+  LateSocket.CONNECTING = 0; LateSocket.OPEN = 1; LateSocket.CLOSING = 2; LateSocket.CLOSED = 3;
+
+  // a connection to the current game server: socket + translator + a copy of its world
+  LateSocket.prototype._box = function (idx, onApp, onReady) {
+    var self = this, ep = state.endpoint;
+    var t = new Translator(ep), world = new World();
+    var box = { idx: idx, t: t, world: world, ws: null, wasAlive: false };
+    t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
+    t.onCell = onCell;
+    t.onApp = onApp;
+    t.onReady = function (res) { onReady(t, res); };
+    var full = "wss://" + ep + (state.partyToken ? "?party_id=" + encodeURIComponent(state.partyToken) : "");
+    log("connect" + (idx ? " (cell 2)" : ""), full);
+    var ws = box.ws = new RealWS(full);
+    ws.binaryType = "arraybuffer";
     ws.onmessage = function (e) {
       var out;
       try { out = t.fromServer(e.data); } catch (err) { console.warn("[late2016] rx error", err); return; }
       for (var i = 0; i < out.toServer.length; i++) ws.send(out.toServer[i]);
       for (var j = 0; j < out.toCore.length; j++) {
         var b = out.toCore[j];
-        self._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
+        world.apply(b);
+        if (b[0] === 16 || b[0] === 32 || b[0] === 18 || b[0] === 20) {
+          var alive = t.ownIds.length > 0;
+          if (box.wasAlive && !alive) {
+            // the cell being played just died while the other one lives: switch instead of dying
+            if (self.active === idx) { if (multibox.onDeath(self, idx)) { box.wasAlive = false; return; } }
+            else multibox.respawnLater(self, idx); // the idle cell died: back in a moment
+          }
+          box.wasAlive = alive;
+        }
+        if (self.active === idx) self._toCore(b);
       }
     };
-    ws.onerror = function () { self._fire("error", { type: "error" }); };
-    ws.onclose = function (e) {
-      self.readyState = 3;
-      log("closed", e.code, e.reason, JSON.stringify(t.stats));
-      self._fire("close", { type: "close", code: e.code, reason: e.reason, wasClean: e.wasClean });
-    };
-  }
-  LateSocket.CONNECTING = 0; LateSocket.OPEN = 1; LateSocket.CLOSING = 2; LateSocket.CLOSED = 3;
+    this.boxes[idx] = box;
+    return box;
+  };
+  LateSocket.prototype._toCore = function (b) {
+    this._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
+  };
+  LateSocket.prototype._sendTo = function (box, u8) {
+    if (!box || !box.ws || box.ws.readyState !== 1) return;
+    var out = box.t.fromCore(u8);
+    for (var i = 0; i < out.toServer.length; i++) box.ws.send(out.toServer[i]);
+  };
+  LateSocket.prototype._closeBox = function (idx) {
+    var box = this.boxes[idx];
+    if (!box) return;
+    this.boxes[idx] = null;
+    box.ws.onmessage = box.ws.onclose = box.ws.onerror = null;
+    try { box.ws.close(); } catch (e) {}
+    if (this.active === idx) this.switchTo(0);
+  };
+  // hand the core another box's world: clear (18), then that world rebuilt in full
+  LateSocket.prototype.switchTo = function (idx) {
+    var box = this.boxes[idx];
+    if (!box || idx === this.active) return false;
+    this.active = idx;
+    this._toCore(new Uint8Array([18]));
+    var snap = box.world.snapshot(box.t.ownIds);
+    for (var i = 0; i < snap.length; i++) this._toCore(snap[i]);
+    box.wasAlive = box.t.ownIds.length > 0;
+    multibox.onSwitch(this);
+    return true;
+  };
   LateSocket.prototype.send = function (data) {
     if (this.readyState !== 1) return;
     var u8 = data instanceof ArrayBuffer ? new Uint8Array(data)
       : new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
-    var out = this._t.fromCore(u8);
-    for (var i = 0; i < out.toServer.length; i++) this._ws.send(out.toServer[i]);
+    this._sendTo(this.boxes[this.active], u8);
+    if (u8[0] === 0) multibox.onSpawn(this, u8); // Play: the other cell spawns too
   };
-  LateSocket.prototype.close = function (c, r) { this.readyState = 2; try { this._ws.close(c, r); } catch (e) {} };
+  LateSocket.prototype.close = function (c, r) {
+    this.readyState = 2;
+    this._closeBox(1);
+    try { this._ws.close(c, r); } catch (e) {}
+  };
   LateSocket.prototype.addEventListener = function (t, fn) { (this._ls[t] = this._ls[t] || []).push(fn); };
   LateSocket.prototype.removeEventListener = function (t, fn) {
     var a = this._ls[t]; if (!a) return; var i = a.indexOf(fn); if (i >= 0) a.splice(i, 1);
@@ -1600,6 +1729,181 @@
     if (typeof h === "function") { try { h.call(this, ev); } catch (e) { console.error(e); } }
     var a = this._ls[t]; if (a) for (var i = 0; i < a.length; i++) { try { a[i].call(this, ev); } catch (e2) { console.error(e2); } }
   };
+
+  // ---- multibox: a second cell on a second connection to the same server (and party).
+  // Settings: "Multibox" on/off, the second cell's account (guest, Facebook or Google: it must
+  // differ from the first cell's, the server only keeps one connection per account), and a key
+  // to switch cells (Tab). The cell not being played is kept still (its own centre as target).
+  // When the played cell dies and the other lives, the view switches to it and the dead one
+  // respawns; the menu comes up only when both are dead. Play spawns both.
+  var MB_KEY = "late2016_multibox";
+  var multibox = api.multibox = (function () {
+    var cfg = { on: false, account: "guest" };
+    try { var s = JSON.parse(localStorage.getItem(MB_KEY) || "null"); if (s) { cfg.on = !!s.on; cfg.account = s.account || "guest"; } } catch (e) {}
+    var spawnPacket = null, token2 = null, user2 = null, kicked2 = false, indicator = null;
+
+    function save() { try { localStorage.setItem(MB_KEY, JSON.stringify(cfg)); } catch (e) {} }
+    function sock() { var s = state.socket; return s && s.readyState === 1 ? s : null; }
+    function alive(box) { return !!(box && box.t.ownIds.length); }
+
+    // the second cell's login token, from the provider's own session (asks to log in if needed)
+    function getToken(interactive) {
+      var p = cfg.account;
+      if (p === "facebook") {
+        if (!window.FB) return Promise.resolve(null);
+        return new Promise(function (res) {
+          FB.getLoginStatus(function (r) {
+            if (r && r.status === "connected") return res(r.authResponse.accessToken);
+            if (!interactive) return res(null);
+            FB.login(function (r2) { res(r2 && r2.authResponse ? r2.authResponse.accessToken : null); }, { scope: "public_profile" });
+          });
+        });
+      }
+      if (p === "google") {
+        if (!auth2) return Promise.resolve(null);
+        var signed = auth2.isSignedIn.get();
+        var go = signed ? Promise.resolve(auth2.currentUser.get()) : interactive ? auth2.signIn() : Promise.resolve(null);
+        return go.then(function (u) { return u ? u.reloadAuthResponse().then(function (a) { return a.id_token; }) : null; })
+          .catch(function () { return null; });
+      }
+      return Promise.resolve(null);
+    }
+
+    function sendLogin2(box) {
+      if (!token2 || kicked2 || !box.t.ready || box.ws.readyState !== 1) return;
+      box.ws.send(box.t.sendApp(Account.loginRequest(cfg.account, token2)));
+      log("cell 2 login sent (" + cfg.account + ")");
+    }
+
+    // the second connection's account messages: login reply, pings, kicks
+    function onApp2(box) {
+      return function (payload) {
+        Account.openEnvelope(payload, inflate).then(function (req) {
+          if (!req || !req[1]) return;
+          var type = req[1][0];
+          if (type === 30 && req[30]) {
+            var ping = pbDecode(req[30][0]);
+            if (box.ws.readyState === 1) box.ws.send(box.t.sendApp(Account.pong(ping[1] ? ping[1][0] : 0)));
+          } else if (type === 11) {
+            var u = Account.parseLoginResponse(req);
+            if (u) { user2 = u; log("cell 2 logged in as", u.name); }
+          } else if (type === 20) {
+            var d = req[20] ? pbDecode(req[20][0]) : {};
+            if ((d[1] && d[1][0]) === 3) { kicked2 = true; console.warn("[late2016] cell 2: that account logged in elsewhere; cell 2 plays as a guest"); }
+          }
+        }).catch(function () {});
+      };
+    }
+
+    function attach(s) {
+      if (!cfg.on || s.boxes[1] || s.readyState !== 1) return;
+      var box = s._box(1, null, function (t, res) {
+        if (token2 && !kicked2) { res.toServer.push(t.sendApp(Account.loginRequest(cfg.account, token2))); log("cell 2 login sent (" + cfg.account + ")"); }
+      });
+      box.t.onApp = onApp2(box);
+      box.ws.onopen = function () {
+        Translator.handshake().forEach(function (p) { box.ws.send(p); });
+        // already playing (multibox turned on mid-game): the second cell joins in
+        if (spawnPacket && alive(s.boxes[0])) s._sendTo(box, spawnPacket);
+      };
+      box.ws.onclose = function () {
+        if (s.boxes[1] !== box) return;
+        s.boxes[1] = null;
+        if (s.active === 1) s.switchTo(0);
+        log("cell 2 connection closed");
+        // dropped while multibox is on: try again in a moment
+        setTimeout(function () { if (state.socket === s) attach(s); }, 3000);
+      };
+      if (cfg.account !== "guest" && !token2) getToken(false).then(function (tk) { token2 = tk; sendLogin2(box); });
+      updateIndicator();
+    }
+
+    function onSpawn(s, u8) {
+      spawnPacket = new Uint8Array(u8);
+      var other = s.boxes[1 - s.active];
+      if (cfg.on && other && !alive(other)) s._sendTo(other, spawnPacket);
+    }
+
+    // respawn a dead cell while the other plays on
+    function respawnLater(s, idx) {
+      var dead = s.boxes[idx];
+      if (!cfg.on || !dead) return;
+      setTimeout(function () {
+        if (state.socket === s && s.boxes[idx] === dead && !alive(dead) && alive(s.boxes[1 - idx]) && spawnPacket) s._sendTo(dead, spawnPacket);
+      }, 1500);
+    }
+
+    function onDeath(s, idx) {
+      var other = s.boxes[1 - idx];
+      if (!cfg.on || !alive(other)) return false;
+      s.switchTo(1 - idx);
+      respawnLater(s, idx);
+      return true;
+    }
+
+    function swap() {
+      var s = sock(); if (!s || !cfg.on) return;
+      var other = s.boxes[1 - s.active];
+      if (!other) return;
+      if (!alive(other) && spawnPacket) s._sendTo(other, spawnPacket);
+      s.switchTo(other.idx);
+    }
+
+    function onSwitch() { updateIndicator(); }
+
+    // keep the cell nobody controls where it is
+    setInterval(function () {
+      var s = sock(); if (!s || !cfg.on) return;
+      for (var i = 0; i < 2; i++) {
+        var box = s.boxes[i];
+        if (!box || i === s.active || !alive(box)) continue;
+        var c = box.world.center(box.t.ownIds);
+        if (!c) continue;
+        var m = new Uint8Array(13), dv = new DataView(m.buffer);
+        m[0] = 16; dv.setInt32(1, c.x, true); dv.setInt32(5, c.y, true);
+        s._sendTo(box, m);
+      }
+    }, 100);
+
+    function updateIndicator() {
+      if (!indicator) return;
+      var s = state.socket;
+      indicator.style.display = cfg.on ? "" : "none";
+      indicator.textContent = "Cell " + ((s && s.active) + 1) + "/2";
+    }
+    document.addEventListener("DOMContentLoaded", function () {
+      indicator = document.createElement("div");
+      indicator.style.cssText = "position:fixed;left:6px;top:20px;z-index:2147483000;pointer-events:none;" +
+        "font:bold 12px Ubuntu,Arial,sans-serif;color:#fff;text-shadow:0 0 2px #000,0 0 2px #000;opacity:.85";
+      document.body.appendChild(indicator);
+      updateIndicator();
+    });
+
+    function set(on, account, interactive) {
+      var changedAccount = account && account !== cfg.account;
+      if (account) cfg.account = account;
+      cfg.on = !!on;
+      save();
+      var s = state.socket;
+      if (changedAccount) { token2 = null; kicked2 = false; user2 = null; }
+      if (cfg.account !== "guest" && !token2) {
+        getToken(!!interactive).then(function (tk) {
+          token2 = tk;
+          if (!tk && interactive) alert("The second cell couldn't log in with " + cfg.account + ". It will play as a guest.");
+          var b = state.socket && state.socket.boxes[1];
+          if (b) sendLogin2(b);
+        });
+      }
+      if (!s) { updateIndicator(); return; }
+      if (cfg.on && !s.boxes[1]) attach(s);
+      else if (!cfg.on && s.boxes[1]) s._closeBox(1);
+      else if (changedAccount && s.boxes[1]) { s._closeBox(1); attach(s); } // a new connection logs in with the new account
+      updateIndicator();
+    }
+
+    return { cfg: cfg, attach: attach, onSpawn: onSpawn, onDeath: onDeath, respawnLater: respawnLater, onSwitch: onSwitch, swap: swap, set: set,
+      user2: function () { return user2; } };
+  })();
 
   window.WebSocket = function (url, protocols) {
     // Only game sockets dialled after our findServer go through the translator.
@@ -1764,7 +2068,7 @@
 
   // ---- keybinds: macro W (feed while held), double split (2 splits), quad split (4 splits)
   var KEYS_KEY = "late2016_keys";
-  var keys = api.keys = { macro: "KeyE", double: "KeyR", quad: "KeyT" };
+  var keys = api.keys = { macro: "KeyE", double: "KeyR", quad: "KeyT", swap: "Tab" };
   try { var savedKeys = JSON.parse(localStorage.getItem(KEYS_KEY) || "null"); if (savedKeys) for (var kk in keys) if (savedKeys[kk]) keys[kk] = savedKeys[kk]; } catch (e) {}
   var SPLIT_GAP = 40;  // ms between splits: one per server tick, so every split lands
   var FEED_GAP = 25;   // ms between ejects while the macro key is held
@@ -1782,11 +2086,13 @@
     }
     function stopFeed() { if (feedTimer) { clearInterval(feedTimer); feedTimer = null; } }
     window.addEventListener("keydown", function (e) {
-      if (e.code !== keys.macro && e.code !== keys.double && e.code !== keys.quad) return;
+      if (e.code !== keys.macro && e.code !== keys.double && e.code !== keys.quad && e.code !== keys.swap) return;
       if (!playing()) return;
+      if (e.code === keys.swap && !multibox.cfg.on) return; // Tab stays Tab without multibox
       e.preventDefault(); e.stopImmediatePropagation();
       if (held[e.code]) return; // key repeat
       held[e.code] = true;
+      if (e.code === keys.swap) { stopFeed(); multibox.swap(); return; }
       if (e.code === keys.macro) {
         try { window.core.eject(); } catch (err) {}
         stopFeed();
@@ -1817,7 +2123,7 @@
     var box = document.createElement("div");
     box.id = "late-keys";
     box.style.cssText = "width:100%;display:flex;flex-wrap:wrap;justify-content:center;gap:4px;margin-top:4px";
-    var names = { macro: "Macro W", double: "Double split", quad: "Quad split" };
+    var names = { macro: "Macro W", double: "Double split", quad: "Quad split", swap: "Switch cell" };
     function label(code) { return code ? code.replace(/^Key|^Digit/, "") : "none"; }
     Object.keys(names).forEach(function (k) {
       var b = document.createElement("button");
@@ -1842,6 +2148,26 @@
       box.appendChild(b);
     });
     opts.parentNode.insertBefore(box, opts.nextSibling);
+
+    // multibox: on/off and the second cell's account
+    var mb = document.createElement("div");
+    mb.id = "late-multibox";
+    mb.style.cssText = "width:100%;display:flex;justify-content:center;align-items:center;gap:6px;margin-top:4px;font-size:12px";
+    mb.innerHTML = '<label style="margin:0"><input type="checkbox" id="lateMultibox"> <span>Multibox</span></label>' +
+      '<select id="lateMultiboxAccount" class="form-control input-sm" style="width:auto;height:24px;padding:0 4px;font-size:12px">' +
+      '<option value="guest">Cell 2: guest</option><option value="facebook">Cell 2: Facebook</option><option value="google">Cell 2: Google</option></select>';
+    box.parentNode.insertBefore(mb, box.nextSibling);
+    var mbOn = mb.querySelector("#lateMultibox"), mbAcc = mb.querySelector("#lateMultiboxAccount");
+    mbOn.checked = multibox.cfg.on; mbAcc.value = multibox.cfg.account;
+    mbOn.addEventListener("change", function () { multibox.set(mbOn.checked, null, false); });
+    mbAcc.addEventListener("change", function () {
+      if (mbAcc.value !== "guest" && mbAcc.value === acct.provider) {
+        alert("Cell 1 is already logged in with " + acct.provider + ". The server keeps one connection per account: pick the other one, or guest.");
+        mbAcc.value = multibox.cfg.account;
+        return;
+      }
+      multibox.set(mbOn.checked, mbAcc.value, true); // a user click: the login popup may open
+    });
   });
 
   // FPS choice in the settings, under the quality menu
