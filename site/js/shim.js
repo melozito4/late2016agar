@@ -1663,19 +1663,22 @@
   window.Module = window.Module || {};
   window.Module.TOTAL_MEMORY = 268435456;
 
-  // ---- graphics: "Ultra" quality (the canvas at 2x, at least, scaled down by the browser) is the
-  // default once; the quality menu still has Retina/High/… for slower machines.
+  // ---- graphics: the quality menu has "Ultra" (the canvas at 2x, at least, scaled down by the
+  // browser). It was the default in 0.6.0, but 4x the pixels per frame is too much for a 2D canvas
+  // at high frame rates on big screens: back to Retina (the screen's own resolution) once.
   try {
-    if (!localStorage.getItem("late2016_quality")) {
-      localStorage.setItem("quality_setting", "Ultra");
-      localStorage.setItem("late2016_quality", "1");
+    if (localStorage.getItem("late2016_quality") !== "2") {
+      if (localStorage.getItem("late2016_quality") === "1" && localStorage.getItem("quality_setting") === "Ultra")
+        localStorage.setItem("quality_setting", "Retina");
+      localStorage.setItem("late2016_quality", "2");
     }
   } catch (e) {}
 
-  // ---- frame rate: the core's main loop runs on requestAnimationFrame, i.e. at the monitor's refresh
-  // rate. It gets a timer instead, capped at 240 fps (?late_fps=N for another cap, ?late_fps=0 for
-  // vsync). Only the core's loop: the 2016 UI keeps requestAnimationFrame.
-  var fps = api.fps = { cap: 240, frames: 0, value: 0 };
+  // ---- frame rate: the core's main loop runs on requestAnimationFrame, i.e. in step with the screen
+  // (144 Hz screen: 144 fps). ?late_fps=N runs it on a timer up to N fps instead: frames out of step
+  // with the screen aren't shown any sooner, and when they come faster than the GPU takes them Chrome
+  // holds the page back, so it's off by default. Only the core's loop: the 2016 UI keeps rAF.
+  var fps = api.fps = { cap: 0, frames: 0, value: 0 };
   (function () {
     var m = /[?&]late_fps=(\d+)/.exec(location.search);
     if (m) fps.cap = Math.min(1000, +m[1]);
