@@ -27,7 +27,9 @@ userscript or a Chrome extension (Manifest V3).
   view stops where 2016 stopped. The server only sends what is near you, so far out the edges are empty.
 - Keybinds (settings, click a button and press a key): Macro W (feeds as soon as it's pressed and
   ~40 a second while held, default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
-  (40 ms) apart so every split lands.
+  (40 ms) apart so every split lands. Respawn (default Q, only while a cell of yours is alive, so Q
+  still works when spectating): a new connection to the same server (and party) and straight back
+  in with the same nick; with multibox, the second cell comes back too if it was alive.
 - Multibox, in parties only (settings: "Multibox" and the second cell's account: guest, Facebook or
   Google, not the same as the first cell's): a second cell on a second connection to the same server
   and party. In FFA, Teams and Experimental it stays off whatever the setting says (Tab is Tab).
@@ -63,8 +65,9 @@ userscript or a Chrome extension (Manifest V3).
 
 ## Known limits
 
-- Animated skins (spine) are drawn as a plain cell in the colour the server sends: the 2016 core can't
-  animate them.
+- Animated skins (spine) are drawn with their first stage, still: the 2016 core can't animate them.
+  The frame is cut from the skin's spine image (the idle animation's file in today's config; stage 1
+  is the 512x512 square at the top left in all 64 of today's files).
 - Buying skins and boosts with coins goes through the original shop, but hasn't been tried against
   today's server yet. Coins for real money are off (the coins screen is empty): the 2016 payment flow
   can't be checked against today's backend.
