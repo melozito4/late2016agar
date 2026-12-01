@@ -33,7 +33,8 @@ userscript or a Chrome extension (Manifest V3).
   and what each one sees are on screen together (zoom out to see both fields of view; the camera
   sits between them). Today's server gives every connection its own map offset and its own cell
   ids: both connections are put in one frame (centred on the map's middle) and a cell both see is
-  matched by place and size, so it's drawn once, from one connection. When the played cell dies and
+  matched by place and size (a fast one, like a split, on the next update), so it's drawn once,
+  from one connection. When the played cell dies and
   the other lives, play goes on with the other; the menu comes up only when both are dead.
   The menu (coins, shop, free coins) is always the first cell's account.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
