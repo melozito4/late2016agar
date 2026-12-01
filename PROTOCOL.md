@@ -53,7 +53,7 @@ function rot(e) {
 | 0xFF 255 | `FF <u32 tamanho> <bloco LZ4>`; o 1.º byte descomprimido é o opcode interno (16, 64) | tem handler 255, formato a verificar; **descomprimir no shim** |
 | 16 | `u16 eatCount, eatCount×(u32,u32)`; células: `u32 id (0=fim), i32 x, i32 y, u16 size, u8 flags`, `[u8 ext se flags&0x80]`, `[rgb se &0x02]`, `[skin\0 se &0x04]`, `[nome UTF-8\0 se &0x08]`, `[+4 bytes se ext&0x04]`; depois `u16 removeCount × u32` | 2016 não conhece `ext`/0x80; **reescrever** |
 | 64 | `40` + 4×f64 (minX,minY,maxX,maxY) + 8 bytes extra | cortar para 33 bytes |
-| 53 | `35`, entradas: `u8 flags` + `[nome\0 se &0x02]` + `[u32 id se &0x04]` (0x08 = eu, 0x10 = amigo); muitas entradas só com id | converter para **49**: `u32 count, (u32 id, nome\0)` |
+| 53 (54 em party) | `35`, entradas: `u8 flags` + `[nome\0 se &0x02]` + `[u32 id se &0x04]` (0x08 = eu, 0x10 = amigo); muitas entradas só com id | converter para **49**: `u32 count, (u32 id, nome\0)` |
 | 226 | `E2 <u16>` ping | responder `E3 <mesmo u16>` no shim |
 | 242 | `F2 <u32>` | descartar |
 | 69 | minimapa/ghost cells | descartar |
@@ -126,6 +126,9 @@ function rot(e) {
 - `49` (leaderboard de 2016): `u32 count, (u32 id, nome\0)`, confirmado. O core pinta a vermelho a
   entrada cujo id é uma célula tua *viva*. O shim tira de `ownIds` as células comidas (lista de eat) e
   removidas (lista final do `16`) e usa a última viva (sem nenhuma: 1).
+- `54` (servidores de party): a mesma lista do `53`, mas depois de 2 bytes a mais (`01 00`). Lido a
+  partir do byte 1, dava duas entradas vazias no topo e empurrava todos (e a nossa, a vermelho) dois
+  lugares para baixo.
 - Nomes: o core de 2016 trata UTF-8 de 4 bytes (emoji) tanto no envio (`00 nick\0`) como no desenho.
   As bandeiras (🇵🇹) aparecem como letras no Windows, igual ao agar.io atual.
 

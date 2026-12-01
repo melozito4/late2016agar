@@ -22,6 +22,11 @@ userscript or a Chrome extension (Manifest V3).
   mass boosts (use the ones you own, timers), all with
   the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
+- Graphics: an "Ultra" quality (the game drawn at 2x, at least, and scaled down: smoother edges and
+  text) is the default; the quality menu in the settings still has Retina/High/Medium/… .
+- The game isn't tied to the monitor's refresh rate: up to 240 fps (`?late_fps=N` for another cap,
+  `?late_fps=0` for vsync), with a small FPS counter in the top left corner. The screen still shows
+  at most its own refresh rate; the extra frames lower the input delay.
 - The panel under the menu shows what 2016 showed with an adblocker ("a personal appeal from An
   Unnamed Cell", `blocker.png`): there are no ads.
 
@@ -55,7 +60,7 @@ The Miniclip Terms forbid unofficial clients: using this can get the account ban
   - `mc/img`, `mc/core-assets`, `mc/particle` and `mc/atlas`: the 2016 Miniclip UI art from the Wayback
     Machine (the atlas png and xml from the same capture, 2016-11-11, so the sprite rectangles match).
   - `mc/agario.js`: the 2016 Miniclip UI with these patches: config errors are also logged to the
-    console; the Free Coins window no longer stays on "Processing transaction..." (it only started
+    console; an "Ultra" quality (canvas scale at least 2); the Free Coins window no longer stays on "Processing transaction..." (it only started
     listening for the reply after its opening animation, so a fast reply was lost, and it waited
     forever when the client thought the bonus wasn't ready, a bug today's site still has).
 - `loader.js` + `manifest.json`: the Chrome extension.
@@ -91,3 +96,4 @@ If the extension is also installed, disable one of the two: both act on `agar.io
 
 - `?late_debug=1`: logs findServer, connect, login and per-connection packet stats to the console.
 - `?late_gates=1`: forces the two core flags the earlier offline port needed.
+- `?late_fps=N`: frame rate cap for the game (default 240; 0 = the monitor's refresh rate).
