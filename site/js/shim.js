@@ -83,6 +83,7 @@
   Reader.prototype.u8 = function () { return this.u[this.p++]; };
   Reader.prototype.u16 = function () { var r = this.v.getUint16(this.p, true); this.p += 2; return r; };
   Reader.prototype.u32 = function () { var r = this.v.getUint32(this.p, true); this.p += 4; return r; };
+  Reader.prototype.i32 = function () { var r = this.v.getInt32(this.p, true); this.p += 4; return r; };
   Reader.prototype.left = function () { return this.u.length - this.p; };
   Reader.prototype.strBytes = function () { // NUL-terminated, returns bytes without NUL
     var s = this.p;
@@ -927,12 +928,46 @@
     if (r.left() >= 2) { var n = r.u16(); for (i = 0; i < n && r.left() >= 4; i++) out.push(r.u32()); }
     return out;
   }
+  // a cell update for the core: { cells: [{id, x, y}], gone: [ids eaten or removed] }
+  function cellUpdates(u8) {
+    var r = new Reader(u8, 1), cells = [], gone = [], i;
+    var eat = r.u16();
+    for (i = 0; i < eat; i++) { r.p += 4; gone.push(r.u32()); }
+    while (r.left() >= 4) {
+      var id = r.u32(); if (!id) break;
+      var x = r.i32(), y = r.i32(); r.p += 2;
+      var fl = r.u8();
+      if (fl & 0x80) r.p++;
+      if (fl & 0x02) r.p += 3;
+      if (fl & 0x04) r.strBytes();
+      if (fl & 0x08) r.strBytes();
+      cells.push({ id: id, x: x, y: y });
+    }
+    if (r.left() >= 2) { var n = r.u16(); for (i = 0; i < n && r.left() >= 4; i++) gone.push(r.u32()); }
+    return { cells: cells, gone: gone };
+  }
+  // Stuck pieces: what the core holds as ours (track: id -> {x, y, changed}, the last place sent and
+  // when it last moved), grouped by connection (groups: [[ids]]). A piece that hasn't moved for 1 s
+  // while another of the same connection moved in the last 200 ms is stuck: the server no longer
+  // has it, whatever got lost on the way (a cell that stops with the rest of its connection, at the
+  // mouse, is left alone). Returns the ids.
+  function stuckOwn(track, groups, now) {
+    var out = [];
+    groups.forEach(function (ids) {
+      var moving = false, i;
+      for (i = 0; i < ids.length; i++) { var t = track[ids[i]]; if (t && now - t.changed < 200) { moving = true; break; } }
+      if (!moving) return;
+      for (i = 0; i < ids.length; i++) { var s = track[ids[i]]; if (s && !s.muted && now - s.changed >= 1000) out.push(ids[i]); }
+    });
+    return out;
+  }
 
   var api = {
     CFG: CFG, murmur2: murmur2, rotateKey: rotateKey, xorInPlace: xorInPlace, lz4Block: lz4Block,
     Translator: Translator, findServerBody: findServerBody, bouncerBody: bouncerBody, splitRegionMode: splitRegionMode,
     pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells, aliasIds: aliasIds,
-    dedupeBoxes: dedupeBoxes, tickDistance: tickDistance, findGhosts: findGhosts, cellsGone: cellsGone
+    dedupeBoxes: dedupeBoxes, tickDistance: tickDistance, findGhosts: findGhosts, cellsGone: cellsGone,
+    cellUpdates: cellUpdates, stuckOwn: stuckOwn
   };
   root.Late2016 = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -2054,7 +2089,17 @@
           var now = Date.now();
           if (merged && now - (self._ghostAt || 0) >= 250) {
             self._ghostAt = now;
-            var why = {}, ghosts = findGhosts(self.coreOwn || {}, self.ghostSince || (self.ghostSince = {}), self.boxes, now, why);
+            // our cells as the core has them (not only what it got through op 32 and still shows:
+            // an id on its own-id list that comes back in an update is ours again)
+            var coreOwn = self._coreOwnNow();
+            var groups = self.boxes.map(function (bx) { return bx ? bx.own().filter(function (o) { return coreOwn[o]; }) : []; });
+            var stuck = stuckOwn(self.track || {}, groups, now);
+            if (stuck.length) {
+              log("multibox: ghost", stuck.join(","), "stuck (not moving while the rest of its cell moves)");
+              self._removeFromCore(stuck, true);
+              stuck.forEach(function (g) { delete coreOwn[g]; });
+            }
+            var why = {}, ghosts = findGhosts(coreOwn, self.ghostSince || (self.ghostSince = {}), self.boxes, now, why);
             if (ghosts.length) {
               ghosts.forEach(function (g) {
                 var where = self.boxes.map(function (bx, i) {
@@ -2098,9 +2143,50 @@
       var oid = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(1, true);
       co[oid] = 1;
       (this.ownEver || (this.ownEver = {}))[oid] = 1; // on the core's own-id list until 20/18
-    } else if (op === 18 || op === 20) { this.coreOwn = {}; this.ownEver = {}; if (op === 18) this.dead = {}; }
-    else if (op === 16) cellsGone(b).forEach(function (g) { delete co[g]; });
+    } else if (op === 18 || op === 20) {
+      this.coreOwn = {}; this.ownEver = {}; this.track = {}; this.stuck = {};
+      if (op === 18) { this.dead = {}; this.coreCells = {}; }
+    } else if (op === 16) {
+      // what the core holds (any cell), and where our cells were last sent (see stuckOwn)
+      var up = cellUpdates(b), cc = this.coreCells || (this.coreCells = {}), tr = this.track || (this.track = {});
+      var st = this.stuck || (this.stuck = {}), ever = this.ownEver || {}, now = Date.now(), again = [];
+      up.gone.forEach(function (g) { delete co[g]; delete cc[g]; delete tr[g]; });
+      up.cells.forEach(function (c) {
+        cc[c.id] = 1;
+        var s = st[c.id];
+        if (s) {
+          // a stuck piece sent again: out again while it stays where it was, back once it moves
+          if (Math.abs(c.x - s.x) + Math.abs(c.y - s.y) <= 1) { again.push(c.id); return; }
+          delete st[c.id];
+        }
+        if (!ever[c.id]) return;
+        var t = tr[c.id];
+        if (!t || Math.abs(c.x - t.x) + Math.abs(c.y - t.y) > 1) tr[c.id] = { x: c.x, y: c.y, changed: now };
+      });
+      this._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
+      if (again.length) this._removeFromCore(again);
+      return;
+    }
     this._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
+  };
+  // the core's own cells right now: on screen and on its own-id list (op 32, until 20/18)
+  LateSocket.prototype._coreOwnNow = function () {
+    var out = {}, ever = this.ownEver || {}, cc = this.coreCells || {};
+    for (var id in ever) if (cc[id]) out[id] = 1;
+    return out;
+  };
+  // take cells out of the core without marking them dead: a real one comes back as a new cell
+  // with the next update that names it (stuck ones only once they move: see _toCore)
+  LateSocket.prototype._removeFromCore = function (ids, stuck) {
+    var known = this.known, owner = this.owner, tr = this.track || {}, st = this.stuck || (this.stuck = {});
+    ids.forEach(function (g) {
+      if (known) delete known[g];
+      if (owner) delete owner[g];
+      if (stuck && tr[g]) st[g] = { x: tr[g].x, y: tr[g].y };
+    });
+    var w = new Writer().u8(16).u8(0).u8(0).u32(0).u8(ids.length & 255).u8(ids.length >> 8);
+    ids.forEach(function (g) { w.u32(g); });
+    this._toCore(w.out());
   };
   // remove cells from the core: duplicates (only ids it shows) or ghosts of our cells (always)
   LateSocket.prototype._dropFromCore = function (ids, ghosts) {
@@ -2323,7 +2409,7 @@
     // The second cell's account, in a column of its own left of the first's (2016 look): profile,
     // coins, XP, Free Coins, its skin (Skins opens the list to equip one) and boosts. Only while
     // multibox is on with a logged-in second account.
-    var panel2 = null;
+    var panel2 = null, PANEL2_WIDTH = 1164; // the 2016 menu (974) + this column (220 + 4 of inline gap) - 34 (#leftPanel margin 44 -> 10)
     function send2(payload) {
       var s = state.socket, b = s && s.boxes && s.boxes[1];
       if (!b || !b.ws || b.ws.readyState !== 1 || !b.t.ready) return false;
@@ -2336,9 +2422,12 @@
       if (!left || panel2) return;
       panel2 = document.createElement("div");
       panel2.id = "leftPanel2";
-      panel2.className = "side-container left-container disable-mouse";
-      // own classes only: the 2016 UI and the shim fill .agario-profile-name, .agario-wallet-label,
-      // .agario-exp-bar… with the first account's data wherever they are
+      // no "disable-mouse": the 2016 UI only lifts it from its own panels, after their animation.
+      // Own classes only: the 2016 UI and the shim fill .agario-profile-name, .agario-wallet-label,
+      // .shop-left-container… with the first account's data wherever they are. The look is the
+      // 2016 profile and shop panels' (css/master.css), copied under the column's own classes.
+      panel2.className = "side-container";
+      var plus = function (cls) { return '<div class="late2-plus ' + cls + '"><span>+</span></div>'; };
       panel2.innerHTML =
         '<div class="agario-panel agario-side-panel"><div class="clearfix" style="margin-bottom:16px">' +
         '<img class="late2-pic" src="mc/img/profilepic_guest.png"/>' +
@@ -2348,36 +2437,65 @@
         '<div style="position:relative;margin-bottom:-15px" class="clearfix"><div class="late2-exp progress">' +
         '<span class="late2-xp">0/0</span><div class="progress-bar progress-bar-striped late2-bar" style="width:0%"></div></div>' +
         '<div class="late2-level">1</div></div></div>' +
-        '<div class="agario-panel agario-side-panel"><button type="button" class="btn btn-primary btn-success btn-freecoins late2-free" style="line-height:24px">Free Coins</button></div>' +
-        '<div class="agario-panel agario-side-panel" style="text-align:center">' +
-        '<div class="late2-skin circle bordered" style="cursor:pointer;width:96px;height:96px;margin:0 auto 8px;border-radius:50%;background:#ddd center/cover;border:3px solid #838383"></div>' +
-        '<button type="button" class="btn btn-primary btn-shop late2-skins" style="line-height:24px;width:48%">Skins</button> ' +
-        '<button type="button" class="btn btn-primary late2-boosts" style="line-height:24px;width:48%">Boosts <span class="late2-boost"></span></button></div>';
+        '<div class="agario-panel agario-side-panel"><button type="button" class="btn btn-primary btn-success btn-freecoins late2-free" style="line-height:24px">Free Coins</button><br clear="both"/></div>' +
+        '<div class="agario-panel agario-side-panel">' +
+        '<button type="button" class="btn btn-primary btn-shop late2-shop" style="line-height:24px;margin-bottom:15px">Shop</button><br clear="both"/>' +
+        '<div class="late2-left"><div class="late2-skin">' + plus("late2-plus-big") +
+        '<span class="late2-skinlabel">Skins</span></div></div>' +
+        '<div class="late2-vline"></div>' +
+        '<div class="late2-right">' +
+        '<div class="late2-power late2-xpboost">' + plus("") + '<span class="late2-count"></span><img src="mc/img/xpboost_3x_shop.png"/><span class="late2-timer"></span></div>' +
+        '<div class="late2-power late2-massboost">' + plus("") + '<span class="late2-count"></span><img src="mc/img/massboost_3x_shop.png"/><span class="late2-timer"></span></div>' +
+        '</div></div>';
       left.parentNode.insertBefore(panel2, left);
+      var pic = panel2.querySelector(".late2-pic");
+      pic.addEventListener("error", function () { if (pic.getAttribute("src") !== "mc/img/profilepic_guest.png") pic.src = "mc/img/profilepic_guest.png"; });
       var on = function (sel, fn) { panel2.querySelector(sel).addEventListener("click", function (e) { e.preventDefault(); e.stopPropagation(); var w = who2(); if (w) fn(w); }); };
       on(".late2-free", function (w) { menu.claimFreeCoins(w); });
-      on(".late2-skins", function (w) { menu.openSkins(w); });
+      on(".late2-shop", function (w) { menu.openSkins(w); });
       on(".late2-skin", function (w) { menu.openSkins(w); });
-      on(".late2-boosts", function (w) { menu.openBoosts(w); });
+      on(".late2-xpboost", function (w) { menu.openBoosts(w); });
+      on(".late2-massboost", function (w) { menu.openBoosts(w); });
       on(".late2-pic", function (w) { menu.openStats(w); });
       on(".late2-name", function (w) { menu.openStats(w); });
       var css = document.createElement("style");
-      var shadow = "text-shadow:0 0 3px #000,-1px 0 0 #000,1px 0 0 #000,0 1px 0 #000,0 -1px 0 #000;font-family:Ubuntu,sans-serif;color:#fff";
-      css.textContent = "html.late-two #helloContainer{width:1268px}#leftPanel2{display:none}html.late-two #leftPanel2{display:inline-block}" +
+      var shadow = "text-shadow:0 0 3px #000,-1px 0 0 #000,1px 0 0 #000,0 1px 0 #000,0 -1px 0 #000,-1px -1px 0 #000,1px 1px 0 #000,-1px 1px 0 #000,1px -1px 0 #000;font-family:Ubuntu,sans-serif;color:#fff";
+      // the column sits right next to the first account's (same gap as between the 2016 panels)
+      // and the whole menu stays centred: #helloContainer is centred on its width
+      css.textContent = "#leftPanel2{display:none;width:220px;margin-left:0;cursor:default}" +
+        "html.late-two #leftPanel2{display:inline-block}" +
+        "html.late-two #leftPanel{margin-left:10px}" +
+        "html.late-two #helloContainer{width:" + PANEL2_WIDTH + "px}" +
         "#leftPanel2 .btn[disabled]{opacity:.75}" +
-        // the 2016 profile panel's look (css/master.css), under the column's own classes
-        "#leftPanel2 .late2-pic{cursor:pointer;float:left;display:block;width:64px;height:64px;border-radius:5px;border:2px solid #CCC;margin-right:6px}" +
+        "#leftPanel2 .late2-pic{cursor:pointer;float:left;display:block;width:64px;height:64px;border-radius:5px;border:2px solid #CCC;margin-right:6px;object-fit:cover}" +
         "#leftPanel2 .late2-namebox{float:left;display:table;width:120px;height:64px;position:relative}" +
-        "#leftPanel2 .late2-name{cursor:pointer;vertical-align:middle;margin-top:10px;text-align:center;font-weight:700}" +
+        "#leftPanel2 .late2-name{cursor:pointer;vertical-align:middle;margin-top:10px;text-align:center;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" +
         "#leftPanel2 .late2-wallet{width:100%;border:1px solid #4db800;height:32px;border-radius:6px;position:relative}" +
         "#leftPanel2 .late2-wallet img{position:absolute;right:8px;top:6px}" +
-        "#leftPanel2 .late2-coins{position:absolute;text-align:right;font-weight:700;line-height:32px;width:80px;height:30px;font-size:13px}" +
+        "#leftPanel2 .late2-coins{position:absolute;left:0;text-align:right;font-weight:700;line-height:32px;width:84px;height:30px;font-size:13px}" +
         "#leftPanel2 .late2-exp{height:30px;position:relative;border:2px solid #01612B;margin:0}" +
         "#leftPanel2 .late2-exp .progress-bar{background-color:#383;border-radius:0 4px 4px 0;transition:none}" +
-        "#leftPanel2 .late2-xp{position:absolute;top:0;bottom:0;left:0;right:0;text-align:center;line-height:26px;font-size:11px;opacity:.75;white-space:nowrap;z-index:1;" + shadow + "}" +
-        "#leftPanel2 .late2-level{position:absolute;top:-13px;right:-16px;width:50px;height:50px;background:url(img/star.png) center/cover;transform:rotate(10deg);text-align:center;line-height:55px;font-size:12pt;" + shadow + "}";
+        "#leftPanel2 .late2-xp{position:absolute;top:0;bottom:0;left:0;right:0;text-align:center;line-height:26px;font-size:12pt;opacity:.75;white-space:nowrap;z-index:1;cursor:default;" + shadow + "}" +
+        "#leftPanel2 .late2-level{position:absolute;top:-13px;right:-16px;width:50px;height:50px;background:url(img/star.png) center/cover;transform:rotate(10deg);text-align:center;line-height:55px;font-size:12pt;cursor:default;" + shadow + "}" +
+        "#leftPanel2 .late2-left{display:inline-block;vertical-align:top;position:relative;width:96px}" +
+        "#leftPanel2 .late2-skin{position:relative;cursor:pointer;width:96px;height:96px;border-radius:50%;border:3px solid #838383;background:#eee center/cover;box-sizing:border-box}" +
+        "#leftPanel2 .late2-skin.empty{border:1px solid #666}" +
+        "#leftPanel2 .late2-skinlabel{position:absolute;left:0;right:0;top:36px;text-align:center;font-size:14px;" + shadow + "}" +
+        "#leftPanel2 .late2-skin:not(.empty) .late2-skinlabel,#leftPanel2 .late2-skin:not(.empty) .late2-plus{display:none}" +
+        "#leftPanel2 .late2-vline{display:inline-block;border-left:1px solid #eee;width:1px;min-height:115px;margin-left:6px}" +
+        "#leftPanel2 .late2-right{display:inline-block;vertical-align:top;margin-left:3px}" +
+        "#leftPanel2 .late2-power{position:relative;cursor:pointer;padding:4px;max-width:80px;text-align:center}" +
+        "#leftPanel2 .late2-power img{vertical-align:top;width:60px;display:block;margin:auto}" +
+        "#leftPanel2 .late2-timer{color:red;font-weight:700;display:inline-block;text-align:center;font-size:12px;min-height:12px;width:80px}" +
+        "#leftPanel2 .late2-plus{position:absolute;top:0;left:5px;width:24px;height:24px;border-radius:50%;border:2px solid #55b300;background:#69dd00;z-index:1;text-align:center;box-sizing:border-box}" +
+        "#leftPanel2 .late2-plus span{color:#fff;font-size:20px;line-height:19px;font-weight:700}" +
+        "#leftPanel2 .late2-plus-big{top:66px;left:0;width:32px;height:32px}" +
+        "#leftPanel2 .late2-plus-big span{font-size:23px;line-height:27px}" +
+        "#leftPanel2 .late2-count{position:absolute;top:0;left:5px;min-width:24px;height:24px;padding:0 4px;border-radius:12px;border:2px solid #fff;background:#d9140d;z-index:2;color:#fff;font-size:12px;font-weight:700;line-height:20px;text-align:center;box-sizing:border-box}" +
+        "#leftPanel2 .late2-count:empty{display:none}";
       document.head.appendChild(css);
     }
+    function coins(n) { return String(n || 0).replace(/\B(?=(\d{3})+(?!\d))/g, " "); }
     function renderPanel2() {
       buildPanel2();
       var w = who2(), show = !!(cfg.on && w);
@@ -2385,8 +2503,9 @@
       if (!show || !panel2) return;
       var u = w.u, q = function (s) { return panel2.querySelector(s); };
       q(".late2-name").textContent = u.name || "Cell 2";
-      if (u.avatar) q(".late2-pic").src = u.avatar;
-      q(".late2-coins").textContent = u.wallet.coin || 0;
+      var pic = q(".late2-pic"), want = u.avatar || "mc/img/profilepic_guest.png";
+      if (pic.getAttribute("data-want") !== want) { pic.setAttribute("data-want", want); pic.src = want; }
+      q(".late2-coins").textContent = coins(u.wallet.coin);
       var need = xpNeeded(u.level) || Math.max(u.xp, 1);
       q(".late2-level").textContent = u.level;
       q(".late2-xp").textContent = u.xp + "/" + need + " XP";
@@ -2394,11 +2513,19 @@
       var fc = menu.left(u.timed.hourlyBonus || 0, u.timedAt || Date.now()), free = q(".late2-free");
       free.disabled = fc > 0;
       free.textContent = fc > 0 ? "Free coins in " + menu.fmt(fc) : "Free Coins";
-      var sk = q(".late2-skin"), img = u.skin && u.skin !== "skin_empty" && menu.skinImg(u.skin), e = u.skin && skins.book.byProduct[u.skin];
+      var sk = q(".late2-skin"), has = !!(u.skin && u.skin !== "skin_empty"), img = has && menu.skinImg(u.skin), e = has && skins.book.byProduct[u.skin];
+      sk.classList.toggle("empty", !has);
       sk.style.backgroundImage = img ? "url(\"" + img + "\")" : "none";
-      sk.style.backgroundColor = img ? "transparent" : u.skin && u.skin !== "skin_empty" ? menu.hex(e && e.color) : "#ddd";
+      sk.style.backgroundColor = has ? (img ? "transparent" : menu.hex(e && e.color)) : "#eee";
       menu.syncBoosts(u);
-      q(".late2-boost").textContent = u.boosts.length ? "(" + u.boosts.length + ")" : "";
+      ["xp", "mass"].forEach(function (kind) {
+        var el = q(".late2-" + kind + "boost"), active = u.boosts.filter(function (b) { return b.productId.indexOf(kind + "_boost") === 0; })[0];
+        var owned = 0;
+        for (var k in u.wallet) if (k.indexOf(kind + "_boost") === 0 && u.wallet[k] > 0) owned += u.wallet[k];
+        el.querySelector(".late2-timer").textContent = active ? menu.fmt(active.seconds) : "";
+        el.querySelector(".late2-count").textContent = owned ? String(owned) : "";
+        el.querySelector(".late2-plus").style.display = owned ? "none" : "";
+      });
     }
     setInterval(function () { if (user2) renderPanel2(); }, 1000);
     document.addEventListener("DOMContentLoaded", renderPanel2);
@@ -2575,74 +2702,96 @@
       return getContext.apply(this, arguments);
     };
 
-    // Multibox: a pink border around the cells being played. The core draws every cell as a path
-    // (moveTo/lineTo, then fill) in map units; a path whose centre and radius match one of the
-    // played cells (from its connection's world) is kept and stroked in pink at the end of the
-    // frame, over skins and names. Off without multibox.
-    var RING = "#ff4fb4", targets = null, pts = new Float64Array(8192), npts = 0;
-    var bx0, by0, bx1, by1;
+    // Multibox: a pink border around the cells being played, drawn where the core draws them, in
+    // the same frame. The core keeps each of its own cells (vector at world+588) as a struct with
+    // the position and size it draws this frame (f32 at +20, +24, +28, interpolated from the
+    // previous update to the latest over 100 ms), next to the cell id. The world and the id's offset
+    // are found once in the core's memory from the ids it got in op 32 (its own-id list, world+576,
+    // holds exactly those). The rings are stroked at the end of the frame with the transform the
+    // core drew the cells with (taken from its first cell path of the frame), over skins and names.
+    // Only the played connection's cells get one. Off without multibox.
+    var RING = "#ff4fb4", targets = null, cellT = null, segs = 0;
+    var heap = { W: 0, ID: -1, at: 0, tries: 0 };
     function ringHooks(ctx) {
-      var bp = ctx.beginPath, mt = ctx.moveTo, lt = ctx.lineTo, fl = ctx.fill;
-      function point(x, y) {
-        if (npts < pts.length) { pts[npts++] = x; pts[npts++] = y; }
-        if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
-      }
-      ctx.beginPath = function () { if (targets) { npts = 0; bx0 = by0 = Infinity; bx1 = by1 = -Infinity; } return bp.call(ctx); };
-      ctx.moveTo = function (x, y) { if (targets) point(x, y); return mt.call(ctx, x, y); };
-      ctx.lineTo = function (x, y) { if (targets) point(x, y); return lt.call(ctx, x, y); };
+      var bp = ctx.beginPath, lt = ctx.lineTo, fl = ctx.fill;
+      ctx.beginPath = function () { segs = 0; return bp.call(ctx); };
+      ctx.lineTo = function (x, y) { segs++; return lt.call(ctx, x, y); };
       ctx.fill = function () {
-        // each played cell keeps the closest path of the frame (zoomed out the core draws cells
-        // with few points and a bit smaller, and food or a neighbour must not take the border)
-        if (targets && npts >= 8) {
-          var cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, r = (bx1 - bx0) / 2;
-          for (var i = 0; i < targets.length; i++) {
-            var tg = targets[i];
-            // the core draws a cell between its previous and its latest position (it interpolates)
-            var d = segDist(cx, cy, tg.px, tg.py, tg.x, tg.y);
-            if (DEBUG && (!tg.near || d < tg.near[0])) tg.near = [Math.round(d), Math.round(r), npts / 2];
-            if (r < tg.r * 0.5 - 2 || r > tg.r * 1.6 + 4) continue;
-            if (d > Math.max(tg.r * 0.6, 30) || (tg.best && d >= tg.best.d)) continue;
-            tg.best = { d: d, m: ctx.getTransform(), p: pts.slice(0, npts), w: Math.max(5, tg.r * 0.05) };
-          }
-        }
+        if (targets && !cellT && segs >= 4) cellT = ctx.getTransform(); // first cell (or food) path
         return fl.apply(ctx, arguments);
       };
-      ctx.__ring = { bp: bp, mt: mt, lt: lt };
       return ctx;
     }
-    function segDist(x, y, ax, ay, bx, by) {
-      var dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy, t = l ? ((x - ax) * dx + (y - ay) * dy) / l : 0;
-      t = t < 0 ? 0 : t > 1 ? 1 : t;
-      var ex = ax + t * dx - x, ey = ay + t * dy - y;
-      return Math.sqrt(ex * ex + ey * ey);
+    function u32() { var M = window.Module; return M && M.HEAPU8 ? (M.__u32 && M.__u32.buffer === M.HEAPU8.buffer ? M.__u32 : (M.__u32 = new Uint32Array(M.HEAPU8.buffer))) : null; }
+    function f32() { var M = window.Module; return M.__f32 && M.__f32.buffer === M.HEAPU8.buffer ? M.__f32 : (M.__f32 = new Float32Array(M.HEAPU8.buffer)); }
+    function vec(U, at) { var b = U[at >> 2], e = U[(at + 4) >> 2]; return e >= b && e - b <= 4096 && !(b & 3) && !(e & 3) && e < U.length * 4 ? [b, e] : null; }
+    // the core's world: the word pair (begin, end) at world+576 spans its own-id list
+    function findWorld(U, ever) {
+      var ids = Object.keys(ever).map(Number); if (!ids.length) return 0;
+      var first = ids[0], n = U.length;
+      for (var i = 0; i < n; i++) {
+        if (U[i] !== first) continue;
+        var b = i, e = i + 1;
+        while (b > 0 && ever[U[b - 1]]) b--;
+        while (e < n && ever[U[e]]) e++;
+        var B = b * 4, E = e * 4;
+        for (var k = 1; k < n; k++) if (U[k - 1] === B && U[k] > B && U[k] <= E && !((U[k] - B) & 3)) {
+          var W = (k - 1) * 4 - 576, own = vec(U, W + 588);
+          if (W > 0 && own) return W;
+        }
+      }
+      return 0;
+    }
+    function coreCells() {
+      var s = state.socket, ever = s && s.ownEver, U = u32();
+      if (!U || !ever) return null;
+      var W = heap.W, own = W ? vec(U, W + 588) : null, ids = W ? vec(U, W + 576) : null;
+      if (!own || !ids) {
+        heap.W = 0;
+        var now = Date.now();
+        if (now - heap.at < 2000 || heap.tries >= 5) return null; // not found: look again in a while (a few times)
+        heap.at = now; heap.tries++;
+        W = heap.W = findWorld(U, ever);
+        if (!W) return null;
+        own = vec(U, W + 588);
+        heap.tries = 0;
+        log("multibox: core world at", W);
+      }
+      var F = f32(), out = [];
+      for (var a = own[0]; a < own[1]; a += 4) {
+        var p = U[a >> 2];
+        if (!p || p & 3 || p >= U.length * 4) continue;
+        if (heap.ID < 0 || !ever[U[(p + heap.ID) >> 2]]) {
+          heap.ID = -1;
+          for (var o = 0; o < 64; o += 4) if (ever[U[(p + o) >> 2]]) { heap.ID = o; break; }
+          if (heap.ID < 0) continue;
+        }
+        out.push({ id: U[(p + heap.ID) >> 2], x: F[(p + 20) >> 2], y: F[(p + 24) >> 2], r: F[(p + 28) >> 2] });
+      }
+      return out;
     }
     function ringTargets() {
       var s = state.socket, box = s && s.boxes && s.boxes[1] && s.boxes[s.active];
       if (!box) return null;
-      var out = [];
-      box.own().forEach(function (id) {
-        var c = box.world.cells[id];
-        if (c) out.push({ x: c.x, y: c.y, px: c.px === undefined ? c.x : c.px, py: c.py === undefined ? c.y : c.py, r: c.size, best: null });
-      });
-      return out.length ? out : null;
+      var mine = {};
+      box.own().forEach(function (id) { mine[id] = 1; });
+      return { mine: mine };
     }
-    function drawRings(ctx, list) {
-      var rings = list.map(function (tg) { return tg.best; }).filter(Boolean);
-      if (DEBUG) fps.ringDebug = list.map(function (tg) { return { x: tg.x, y: tg.y, r: tg.r, near: tg.near || null }; });
-      fps.rings = rings.length; // borders in the last frame (tests / late_debug)
-      if (!rings.length || !ctx.__ring) return;
-      var h = ctx.__ring;
+    function drawRings(ctx, tg) {
+      var cells = null;
+      try { cells = coreCells(); } catch (e) { cells = null; }
+      var list = (cells || []).filter(function (c) { return tg.mine[c.id] && c.r > 0 && isFinite(c.x) && isFinite(c.y); });
+      fps.rings = list.length; // borders in the last frame (tests / late_debug)
+      if (DEBUG) fps.ringDebug = { world: heap.W, idAt: heap.ID, cells: cells && cells.length, mine: Object.keys(tg.mine).length };
+      if (!list.length || !cellT) return;
       ctx.save();
+      ctx.setTransform(cellT);
       ctx.strokeStyle = RING;
-      ctx.lineJoin = "round";
-      for (var i = 0; i < rings.length; i++) {
-        var g = rings[i], p = g.p;
-        ctx.setTransform(g.m);
-        h.bp.call(ctx);
-        h.mt.call(ctx, p[0], p[1]);
-        for (var k = 2; k < p.length; k += 2) h.lt.call(ctx, p[k], p[k + 1]);
-        ctx.closePath();
-        ctx.lineWidth = g.w;
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        ctx.lineWidth = Math.max(4 / cellT.a, c.r * 0.05);
+        ctx.beginPath();
+        ctx.arc(c.x, c.y, c.r + ctx.lineWidth / 2, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.restore();
@@ -2663,8 +2812,9 @@
       if (back) syncBack();
       fps.frames++;
       targets = back ? ringTargets() : null;
+      cellT = null;
       cb(t);
-      if (targets) { var list = targets; targets = null; drawRings(back.getContext("2d"), list); }
+      if (targets) { var tg = targets; targets = null; drawRings(back.getContext("2d"), tg); }
       dirty = true;
     }
     (function presentLoop() { present(); rAF(presentLoop); })();

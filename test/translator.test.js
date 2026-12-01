@@ -575,3 +575,21 @@ test("multibox: a piece of ours that was eaten isn't brought back by a late upda
   assert.strictEqual(new DataView(out.buffer).getUint32(3, true), 0, "no cell in the packet");
   assert.ok(!known[5]);
 });
+
+test("cellUpdates: cells with positions, eaten and removed ids", () => {
+  const L = require("../site/js/shim.js");
+  const u32 = (v) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24 & 255];
+  const b = Uint8Array.from([16, 1, 0, ...u32(5), ...u32(6),
+    ...u32(7), ...u32(-10 >>> 0), ...u32(20), 30, 0, 0x02, 1, 2, 3,
+    ...u32(0), 1, 0, ...u32(8)]);
+  assert.deepStrictEqual(L.cellUpdates(b), { cells: [{ id: 7, x: -10, y: 20 }], gone: [6, 8] });
+});
+
+test("stuckOwn: a piece that stopped while the rest of its connection moves", () => {
+  const L = require("../site/js/shim.js");
+  const now = 10000;
+  const track = { 1: { changed: now - 50 }, 2: { changed: now - 1500 }, 3: { changed: now - 1500 }, 4: { changed: now - 3000 }, 5: { changed: now - 1500, muted: true } };
+  // connection 0: 1 moves, 2 stuck; connection 1: 3 and 4 both still (stopped at the mouse)
+  assert.deepStrictEqual(L.stuckOwn(track, [[1, 2], [3, 4]], now), [2]);
+  assert.deepStrictEqual(L.stuckOwn(track, [[1, 2, 5]], now), [2]);
+});
