@@ -23,13 +23,14 @@ userscript or a Chrome extension (Manifest V3).
   the original 2016 art. If that UI can't take the user, a simpler menu drawn by the shim takes over.
 - Unlimited zoom out (settings checkbox "Unlimited zoom"): scroll out as far as you like; off, the
   view stops where 2016 stopped. The server only sends what is near you, so far out the edges are empty.
-- Keybinds (settings, click a button and press a key): Macro W (feeds while held, ~40 a second,
-  default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
+- Keybinds (settings, click a button and press a key): Macro W (a tap feeds once; held for more than 200 ms it
+  feeds ~40 a second, default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
   (40 ms) apart so every split lands.
 - Multibox (settings: "Multibox" and the second cell's account: guest, Facebook or Google, not the
   same as the first cell's): a second cell on a second connection to the same server and party.
   Play spawns the first cell; Tab ("Switch cell") spawns the second (or a dead one) and gives it the
-  mouse, splits and feeds; the other keeps heading for the last point the mouse gave it. Both cells
+  mouse, splits and feeds (a split keybind stays with the cell that had the mouse when the key was
+  pressed, even if you switch during a quad split); the cells you're controlling get a pink border; the other keeps heading for the last point the mouse gave it. Both cells
   and what each one sees are on screen together (zoom out to see both fields of view; the camera
   sits between them). Today's server gives every connection its own map offset and its own cell
   ids: both connections are put in one frame (centred on the map's middle) and a cell both see is
@@ -37,7 +38,11 @@ userscript or a Chrome extension (Manifest V3).
   fast cell, like a split, that shows up under two ids is merged into one; our own cells keep
   theirs). When the played cell dies and
   the other lives, play goes on with the other; the menu comes up only when both are dead.
-  The menu (coins, shop, free coins) is always the first cell's account.
+  Both names are pink on the leaderboard. Next to the menu (coins, shop, free coins of the first
+  cell's account) a second column shows the second cell's account: name, level, XP, coins, free
+  coins, skins (to equip) and boosts. A piece of ours that was eaten never comes back from a late
+  update of the other connection, and a frozen piece that isn't moving with the rest is dropped
+  (with `?late_debug=1` the console logs each one as "multibox: ghost").
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
   smoother edges and text). The default is Retina (the screen's own resolution).
@@ -90,7 +95,8 @@ The Miniclip Terms forbid unofficial clients: using this can get the account ban
 - `loader.js` + `manifest.json`: the Chrome extension.
 - `userscript/`: Tampermonkey script (generated) and its `config.json`.
 - `tools/build-userscript.js`: builds the userscript from `shim.js`.
-- `test/`: `node --test test/translator.test.js`, using real frames captured from the official client.
+- `test/`: `node --test test/translator.test.js` (real frames captured from the official client) and
+  `node --test test/multibox.sim.test.js` (two simulated connections feeding a model of the 2016 core).
 
 The loader (extension or userscript) hides agar.io's 404 page at `/late2016` and writes the 2016
 `index.html` with an inline script. No `window.stop()`: after it, `document.open()` does nothing.

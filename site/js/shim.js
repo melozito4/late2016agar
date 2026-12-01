@@ -11,7 +11,7 @@
   "use strict";
 
   var CFG = {
-    version: "0.9.6", // shown next to the FPS counter; a test checks it matches manifest.json
+    version: "0.9.7", // shown next to the FPS counter; a test checks it matches manifest.json
     master: "https://webbouncer-live-v8-0.agario.miniclippt.com",
     protocolVersion: 23,
     clientVersion: 31129,

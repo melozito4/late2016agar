@@ -123,14 +123,20 @@ function rot(e) {
 - `50` (pie de Teams): 7 bytes por equipa (f32 + 3), o core de 2016 lê só o f32.
 - `103`, `161`, `242`, `69`: descartados.
 
-- `49` (leaderboard de 2016): `u32 count, (u32 id, nome\0)`, confirmado. O core pinta a vermelho a
-  entrada cujo id é uma célula tua *viva*. O shim tira de `ownIds` as células comidas (lista de eat) e
-  removidas (lista final do `16`) e usa a última viva (sem nenhuma: 1).
+- `49` (leaderboard de 2016): `u32 count, (u32 flags, nome\0)`. O primeiro u32 de cada entrada não é
+  um id: o core pinta a entrada (vermelho; rosa no tema do shim) quando `flags & 1`. O shim escreve 1
+  nas entradas nossas (flag 0x08 do `53`, o nosso player id ou, em multibox, o player id da outra
+  ligação) e 0 nas outras.
 - `54` (servidores de party): a mesma lista do `53`, mas depois de 2 bytes a mais (`01 00`). Lido a
   partir do byte 1, dava duas entradas vazias no topo e empurrava todos (e a nossa, a vermelho) dois
   lugares para baixo.
 - Nomes: o core de 2016 trata UTF-8 de 4 bytes (emoji) tanto no envio (`00 nick\0`) como no desenho.
   As bandeiras (🇵🇹) aparecem como letras no Windows, igual ao agar.io atual.
+- Células "nossas" no core: o `32` junta o id a uma lista (vetor +576) que só o `20` ou o `18`
+  limpam; uma célula é nossa (vetor +588) quando aparece num `16` com um id dessa lista. A câmara é a
+  média simples dessas células. Em multibox, um id nosso comido ou removido que volta num `16`
+  atrasado da outra ligação voltava a ser nosso (célula fantasma que puxa a câmara): o shim marca
+  esses ids como mortos e não os volta a mandar ao core.
 
 ## 12. Por confirmar
 
