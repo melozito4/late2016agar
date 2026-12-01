@@ -27,12 +27,19 @@ userscript or a Chrome extension (Manifest V3).
   view stops where 2016 stopped. The server only sends what is near you, so far out the edges are empty.
 - Map border (settings checkbox): the map's edges in pink, drawn by the core's own frame (right after
   it sets up the map's transform), so it moves with the map and every cell is drawn over it.
-- Full map (settings checkbox, parties only): 15 more connections, no account, spectate in free
-  roam, each parked over its own part of the map (3 columns x 5 rows: a spectator is sent about
-  5100 x 3000 of the 14142 x 14142 map, so 15 cover all of it; a 16th would add nothing). Each one
-  hands the core the cells of its part that your own connections aren't sent (outside their view
-  rectangles), under ids of their own: the whole map on one screen, zoomed out. Turning it off takes
-  them all away. It costs frames: on a fast PC ~240 fps with the whole map in view (~7000 without).
+- Full map (settings checkbox, parties only): 18 more connections, no account, spectate in free
+  roam, each parked over its own part of the map (3 columns x 6 rows of 4714 x 2357: a spectator is
+  sent about 5000 x 2900 of the 14142 x 14142 map; with 5 rows the parts were 2828 tall and a camera
+  a little off left a strip uncovered). Each one hands the core the cells of its part that your own
+  connections aren't sent (outside their view rectangles; dead or spectating, around their camera),
+  and only those on screen or within half a screen of it (the core draws every cell it has, on
+  screen or not): the whole map on one screen when zoomed out. Turning it off takes them all away.
+  Each spectator takes a seat in the party.
+- Performance: the core draws every cell it is given, on screen or not, so the full map hands it only
+  what's near the view (measured: ~2500 shapes a frame at normal zoom before, 48-350 fps; ~3200 fps
+  after, ~1100 zoomed out). The pink border no longer wraps every point the core draws (lineTo): it
+  recognises a played cell by the first point of its border polygon (on its edge) and its colour (the
+  cell's own x0.9, the 2016 border), with "No colors" by the place only.
 - Keybinds (settings, click a button and press a key): Macro W (feeds as soon as it's pressed and
   ~40 a second while held, default E), Double split (2 splits, default R) and Quad split (4 splits, default T), one server tick
   (40 ms) apart so every split lands. Respawn (default Q, only while a cell of yours is alive, so Q
