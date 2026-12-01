@@ -2760,25 +2760,58 @@
       return getContext.apply(this, arguments);
     };
 
-    // Multibox: a pink border around the cells being played, drawn where the core draws them, in
-    // the same frame. The core keeps each of its own cells (vector at world+588) as a struct with
-    // the position and size it draws this frame (f32 at +20, +24, +28, interpolated from the
-    // previous update to the latest over 100 ms), next to the cell id. The world and the id's offset
-    // are found once in the core's memory from the ids it got in op 32 (its own-id list, world+576,
-    // holds exactly those). The rings are stroked at the end of the frame with the transform the
-    // core drew the cells with (taken from its first cell path of the frame), over skins and names.
-    // Only the played connection's cells get one. Off without multibox.
-    var RING = "#ff4fb4", targets = null, cellT = null, segs = 0;
+    // Multibox: the cells being played get a pink border, drawn by the core itself. The core draws a
+    // cell inside save()/restore() as two polygons: first the outer one in a darker colour (the
+    // border), then the inner one in the cell's colour (and the skin, clipped to it). When the outer
+    // polygon of one of the played cells is filled, it's filled pink and its outline thickened in
+    // pink: whatever the core draws afterwards (bigger cells, viruses) stays on top, and it moves
+    // with the cell in the same frame. A polygon is one of the played cells when its centre and size
+    // are the ones the core is drawing that cell with: the core keeps each of its own cells (vector
+    // at world+588) as a struct with the position and size of this frame (f32 at +20, +24, +28) and
+    // the cell id. The world and the id's offset are found once in the core's memory from the ids
+    // it got in op 32 (its own-id list, world+576, holds exactly those). Off without multibox.
+    var RING = "#ff4fb4", targets = null, fills = 0, npts = 0, matched = 0;
+    var bx0, by0, bx1, by1;
     var heap = { W: 0, ID: -1, at: 0, tries: 0 };
     function ringHooks(ctx) {
-      var bp = ctx.beginPath, lt = ctx.lineTo, fl = ctx.fill;
-      ctx.beginPath = function () { segs = 0; return bp.call(ctx); };
-      ctx.lineTo = function (x, y) { segs++; return lt.call(ctx, x, y); };
+      var sv = ctx.save, bp = ctx.beginPath, mt = ctx.moveTo, lt = ctx.lineTo, fl = ctx.fill, st = ctx.stroke;
+      function point(x, y) {
+        npts++;
+        if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
+      }
+      ctx.save = function () { fills = 0; return sv.call(ctx); };
+      ctx.beginPath = function () { npts = 0; bx0 = by0 = Infinity; bx1 = by1 = -Infinity; return bp.call(ctx); };
+      ctx.moveTo = function (x, y) { if (targets) point(x, y); return mt.call(ctx, x, y); };
+      ctx.lineTo = function (x, y) { if (targets) point(x, y); return lt.call(ctx, x, y); };
       ctx.fill = function () {
-        if (targets && !cellT && segs >= 4) cellT = ctx.getTransform(); // first cell (or food) path
+        // the first fill after a save() is a cell's border polygon
+        if (targets && fills++ === 0 && npts >= 8) {
+          var r = (bx1 - bx0) / 2, cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, c = ringCell(cx, cy, r);
+          if (c) {
+            matched++;
+            ctx.fillStyle = RING; // restored by the cell's own restore()
+            fl.apply(ctx, arguments);
+            ctx.strokeStyle = RING;
+            ctx.lineJoin = "round";
+            ctx.lineWidth = Math.max(c.r * 0.06, 3 / (Math.abs(ctx.getTransform().a) || 1));
+            st.call(ctx);
+            return;
+          }
+        }
         return fl.apply(ctx, arguments);
       };
       return ctx;
+    }
+    // is this polygon one of the played cells, as the core draws it this frame?
+    function ringCell(cx, cy, r) {
+      var list = targets.cells, F = targets.F;
+      for (var i = 0; i < list.length; i++) {
+        var p = list[i].p, x = F[(p + 20) >> 2], y = F[(p + 24) >> 2], cr = F[(p + 28) >> 2];
+        if (!(cr > 0)) continue;
+        var tol = cr * 0.12 + 3;
+        if (Math.abs(cx - x) <= tol && Math.abs(cy - y) <= tol && Math.abs(r - cr) <= cr * 0.15 + 4) return { r: cr };
+      }
+      return null;
     }
     function u32() { var M = window.Module; return M && M.HEAPU8 ? (M.__u32 && M.__u32.buffer === M.HEAPU8.buffer ? M.__u32 : (M.__u32 = new Uint32Array(M.HEAPU8.buffer))) : null; }
     function f32() { var M = window.Module; return M.__f32 && M.__f32.buffer === M.HEAPU8.buffer ? M.__f32 : (M.__f32 = new Float32Array(M.HEAPU8.buffer)); }
@@ -2805,6 +2838,7 @@
       }
       return 0;
     }
+    // the core's own cells right now (what its camera follows): [{ id, p, x, y, r }], null if unknown
     function coreCells() {
       var s = state.socket, ever = s && s.ownEver, U = u32();
       if (!U || !ever || !Object.keys(ever).length) return null;
@@ -2824,40 +2858,34 @@
       for (var a = own[0]; a < own[1]; a += 4) {
         var p = U[a >> 2];
         if (!p || p & 3 || p >= U.length * 4) continue;
-        if (heap.ID < 0 || !ever[U[(p + heap.ID) >> 2]]) {
-          heap.ID = -1;
+        if (heap.ID < 0) {
           for (var o = 0; o < 64; o += 4) if (ever[U[(p + o) >> 2]]) { heap.ID = o; break; }
           if (heap.ID < 0) continue;
         }
-        out.push({ id: U[(p + heap.ID) >> 2], x: F[(p + 20) >> 2], y: F[(p + 24) >> 2], r: F[(p + 28) >> 2] });
+        out.push({ id: U[(p + heap.ID) >> 2], p: p, x: F[(p + 20) >> 2], y: F[(p + 24) >> 2], r: F[(p + 28) >> 2] });
       }
       return out;
     }
+    api.coreCells = function () { try { return coreCells(); } catch (e) { return null; } };
+    api.coreRemoveOwn = function (p) { // last resort for a ghost (see LateSocket): out of the camera's list
+      var U = u32(), own = heap.W ? vec(U, heap.W + 588) : null;
+      if (!own) return false;
+      for (var a = own[0]; a < own[1]; a += 4) if (U[a >> 2] === p) {
+        U[a >> 2] = U[(own[1] - 4) >> 2];
+        U[(heap.W + 592) >> 2] = own[1] - 4;
+        return true;
+      }
+      return false;
+    };
     function ringTargets() {
       var s = state.socket, box = s && s.boxes && s.boxes[1] && s.boxes[s.active];
       if (!box) return null;
-      var mine = {};
+      var mine = {}, cells = null;
       box.own().forEach(function (id) { mine[id] = 1; });
-      return { mine: mine };
-    }
-    function drawRings(ctx, tg) {
-      var cells = null;
       try { cells = coreCells(); } catch (e) { cells = null; }
-      var list = (cells || []).filter(function (c) { return tg.mine[c.id] && c.r > 0 && isFinite(c.x) && isFinite(c.y); });
-      fps.rings = list.length; // borders in the last frame (tests / late_debug)
-      if (DEBUG) fps.ringDebug = { world: heap.W, idAt: heap.ID, cells: cells && cells.length, mine: Object.keys(tg.mine).length };
-      if (!list.length || !cellT) return;
-      ctx.save();
-      ctx.setTransform(cellT);
-      ctx.strokeStyle = RING;
-      for (var i = 0; i < list.length; i++) {
-        var c = list[i];
-        ctx.lineWidth = Math.max(4 / cellT.a, c.r * 0.05);
-        ctx.beginPath();
-        ctx.arc(c.x, c.y, c.r + ctx.lineWidth / 2, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
+      if (!cells) return null;
+      cells = cells.filter(function (c) { return mine[c.id]; });
+      return cells.length ? { cells: cells, F: f32() } : null;
     }
     function syncBack() {
       if (back.width !== front.width) back.width = front.width;
@@ -2875,9 +2903,8 @@
       if (back) syncBack();
       fps.frames++;
       targets = back ? ringTargets() : null;
-      cellT = null;
-      cb(t);
-      if (targets) { var tg = targets; targets = null; drawRings(back.getContext("2d"), tg); }
+      matched = 0;
+      try { cb(t); } finally { fps.rings = targets ? matched : 0; targets = null; } // rings: borders in this frame
       dirty = true;
     }
     (function presentLoop() { present(); rAF(presentLoop); })();
