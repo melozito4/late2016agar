@@ -2409,7 +2409,7 @@
     // The second cell's account, in a column of its own left of the first's (2016 look): profile,
     // coins, XP, Free Coins, its skin (Skins opens the list to equip one) and boosts. Only while
     // multibox is on with a logged-in second account.
-    var panel2 = null, PANEL2_WIDTH = 1164; // the 2016 menu (974) + this column (220 + 4 of inline gap) - 34 (#leftPanel margin 44 -> 10)
+    var panel2 = null, PANEL2_WIDTH = 1108; // measured: the 2016 menu plus this column, 7 px apart like the 2016 panels
     function send2(payload) {
       var s = state.socket, b = s && s.boxes && s.boxes[1];
       if (!b || !b.ws || b.ws.readyState !== 1 || !b.t.ready) return false;
@@ -2464,7 +2464,7 @@
       // and the whole menu stays centred: #helloContainer is centred on its width
       css.textContent = "#leftPanel2{display:none;width:220px;margin-left:0;cursor:default}" +
         "html.late-two #leftPanel2{display:inline-block}" +
-        "html.late-two #leftPanel{margin-left:10px}" +
+        "html.late-two #leftPanel{margin-left:-19px}" +
         "html.late-two #helloContainer{width:" + PANEL2_WIDTH + "px}" +
         "#leftPanel2 .btn[disabled]{opacity:.75}" +
         "#leftPanel2 .late2-pic{cursor:pointer;float:left;display:block;width:64px;height:64px;border-radius:5px;border:2px solid #CCC;margin-right:6px;object-fit:cover}" +
@@ -2726,25 +2726,30 @@
     function f32() { var M = window.Module; return M.__f32 && M.__f32.buffer === M.HEAPU8.buffer ? M.__f32 : (M.__f32 = new Float32Array(M.HEAPU8.buffer)); }
     function vec(U, at) { var b = U[at >> 2], e = U[(at + 4) >> 2]; return e >= b && e - b <= 4096 && !(b & 3) && !(e & 3) && e < U.length * 4 ? [b, e] : null; }
     // the core's world: the word pair (begin, end) at world+576 spans its own-id list
+    // (two passes over the heap, ~30 ms, once: every run of words that are ids we sent in op 32,
+    // then a (begin, end) pair that starts a run and ends inside it). Measured: world at 8, the id at
+    // +12 of each cell.
     function findWorld(U, ever) {
-      var ids = Object.keys(ever).map(Number); if (!ids.length) return 0;
-      var first = ids[0], n = U.length;
-      for (var i = 0; i < n; i++) {
-        if (U[i] !== first) continue;
-        var b = i, e = i + 1;
-        while (b > 0 && ever[U[b - 1]]) b--;
+      var runs = {}, n = U.length, any = false, i, k;
+      for (i = 0; i < n; i++) {
+        if (!ever[U[i]]) continue;
+        var e = i + 1;
         while (e < n && ever[U[e]]) e++;
-        var B = b * 4, E = e * 4;
-        for (var k = 1; k < n; k++) if (U[k - 1] === B && U[k] > B && U[k] <= E && !((U[k] - B) & 3)) {
-          var W = (k - 1) * 4 - 576, own = vec(U, W + 588);
-          if (W > 0 && own) return W;
-        }
+        runs[i * 4] = e * 4; any = true;
+        i = e;
+      }
+      if (!any) return 0;
+      for (k = 1; k < n; k++) {
+        var B = U[k - 1], E = runs[B];
+        if (E === undefined || U[k] <= B || U[k] > E || (U[k] - B) & 3) continue;
+        var W = (k - 1) * 4 - 576;
+        if (W >= 0 && vec(U, W + 588)) return W;
       }
       return 0;
     }
     function coreCells() {
       var s = state.socket, ever = s && s.ownEver, U = u32();
-      if (!U || !ever) return null;
+      if (!U || !ever || !Object.keys(ever).length) return null;
       var W = heap.W, own = W ? vec(U, W + 588) : null, ids = W ? vec(U, W + 576) : null;
       if (!own || !ids) {
         heap.W = 0;
