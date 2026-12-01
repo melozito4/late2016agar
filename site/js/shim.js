@@ -2591,10 +2591,12 @@
       ctx.moveTo = function (x, y) { if (targets) point(x, y); return mt.call(ctx, x, y); };
       ctx.lineTo = function (x, y) { if (targets) point(x, y); return lt.call(ctx, x, y); };
       ctx.fill = function () {
-        if (targets && npts >= 16) {
+        if (targets && npts >= 8) {
           var cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2, r = (bx1 - bx0) / 2;
+          if (DEBUG) { var dbg = fps.ringDebug || (fps.ringDebug = {}); dbg.fills = (dbg.fills || 0) + 1; dbg.last = [Math.round(cx), Math.round(cy), Math.round(r), npts / 2]; dbg.target = targets[0] && [targets[0].x, targets[0].y, targets[0].r]; }
           for (var i = 0; i < targets.length; i++) {
             var tg = targets[i];
+            if (DEBUG) { var dd = Math.abs(cx - tg.x) + Math.abs(cy - tg.y); if (!dbg.best || dd < dbg.best[0]) dbg.best = [Math.round(dd), Math.round(r), tg.r, npts / 2]; }
             if (tg.done || Math.abs(r - tg.r) > tg.r * 0.35 + 4) continue;
             if (Math.abs(cx - tg.x) + Math.abs(cy - tg.y) > Math.max(tg.r * 0.6, 60)) continue;
             tg.done = true;
