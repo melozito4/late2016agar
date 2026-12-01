@@ -415,3 +415,72 @@ test("multibox ids: a cell the other connection already shows (same place and si
   const own = L.aliasIds(Uint8Array.from([32, ...u32(9001)]), me, w0);
   assert.strictEqual(new DataView(own.buffer).getUint32(1, true), 500);
 });
+
+// ---- multibox: the same cells on two connections a tick apart (dedupeBoxes)
+function cellPacket(cells) { // [[id, x, y, size], ...] -> 2016 cell update with colours
+  const b = [16, 0, 0];
+  const i32 = (v) => { const a = new Uint8Array(4); new DataView(a.buffer).setInt32(0, v, true); return [...a]; };
+  for (const [id, x, y, size] of cells) b.push(...i32(id), ...i32(x), ...i32(y), size & 255, size >> 8, 0x02, 200, 50, 50);
+  b.push(0, 0, 0, 0, 0, 0);
+  return Uint8Array.from(b);
+}
+function box(own) { return { ids: { alias: {}, claimed: {} }, world: new L.World(), own: () => own || [] }; }
+// a cell moving fast to the right: x at tick n
+const fast = (n) => 1000 + 150 * n;
+
+test("multibox: a split cell under two ids a tick apart becomes one (the core's id stays)", () => {
+  const a = box(), b = box();
+  for (let n = 0; n < 3; n++) a.world.apply(cellPacket([[100, fast(n), 500, 60]]));
+  for (let n = 0; n < 2; n++) b.world.apply(cellPacket([[200, fast(n) + 2, 501, 60]])); // a tick behind, ~3 units off
+  const drops = L.dedupeBoxes([a, b], { 100: 1, 200: 1 });
+  assert.deepStrictEqual(drops, [200]);
+  assert.strictEqual(b.ids.alias[200], 100); // b's next updates come as 100
+  assert.ok(b.world.cells[100] && !b.world.cells[200]);
+});
+
+test("multibox: an own cell's id is never the one removed", () => {
+  const a = box(), b = box([300]); // 300 is b's own cell (registered in the core with op 32)
+  for (let n = 0; n < 3; n++) a.world.apply(cellPacket([[400, fast(n), 500, 60]]));
+  for (let n = 0; n < 2; n++) b.world.apply(cellPacket([[300, fast(n), 500, 60]]));
+  const drops = L.dedupeBoxes([a, b], { 300: 1, 400: 1 });
+  assert.deepStrictEqual(drops, [400]);
+  assert.strictEqual(a.ids.alias[400], 300);
+  assert.ok(b.world.cells[300], "own cell untouched");
+});
+
+test("multibox: two split halves side by side pair with their own halves", () => {
+  const a = box(), b = box();
+  for (let n = 0; n < 3; n++) a.world.apply(cellPacket([[500, fast(n), 500, 60], [501, fast(n) + 125, 500, 60]]));
+  for (let n = 0; n < 2; n++) b.world.apply(cellPacket([[600, fast(n) + 1, 499, 60], [601, fast(n) + 126, 501, 60]]));
+  const drops = L.dedupeBoxes([a, b], { 500: 1, 501: 1, 600: 1, 601: 1 }).sort();
+  assert.deepStrictEqual(drops, [600, 601]);
+  assert.strictEqual(b.ids.alias[600], 500);
+  assert.strictEqual(b.ids.alias[601], 501);
+});
+
+test("multibox: cells only one connection sees, or different cells, are left alone", () => {
+  const a = box(), b = box();
+  for (let n = 0; n < 3; n++) a.world.apply(cellPacket([[700, fast(n), 500, 60], [701, 3000, 3000, 40]]));
+  for (let n = 0; n < 2; n++) b.world.apply(cellPacket([[800, fast(n), 900, 60], [801, 3000, 3000, 80]])); // 400 away / other size
+  assert.deepStrictEqual(L.dedupeBoxes([a, b], { 700: 1, 701: 1, 800: 1, 801: 1 }), []);
+});
+
+test("multibox: an own cell the core doesn't show yet waits before the duplicate goes", () => {
+  const a = box(), b = box([900]);
+  for (let n = 0; n < 3; n++) a.world.apply(cellPacket([[950, fast(n), 500, 60]]));
+  for (let n = 0; n < 2; n++) b.world.apply(cellPacket([[900, fast(n), 500, 60]]));
+  assert.deepStrictEqual(L.dedupeBoxes([a, b], { 950: 1 }), []); // 900 not on screen yet: keep 950 for now
+  assert.deepStrictEqual(L.dedupeBoxes([a, b], { 950: 1, 900: 1 }), [950]);
+});
+
+test("multibox: first sight matches a fast cell against where the other connection had it", () => {
+  const a = box();
+  for (let n = 0; n < 3; n++) a.world.apply(cellPacket([[100, fast(n), 500, 60]]));
+  const me = { alias: {}, claimed: {} };
+  const p = cellPacket([[555, fast(1) + 2, 501, 60]]); // this connection is a tick behind
+  L.aliasIds(p, me, a.world);
+  assert.strictEqual(new DataView(p.buffer).getUint32(3, true), 100);
+  const q = cellPacket([[556, fast(3), 500, 60]]); // ...or a tick ahead
+  L.aliasIds(q, { alias: {}, claimed: {} }, a.world);
+  assert.strictEqual(new DataView(q.buffer).getUint32(3, true), 100);
+});

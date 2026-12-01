@@ -617,6 +617,8 @@
     while (r.left() >= 4) {
       var id = r.u32(); if (!id) break;
       var c = cells[id] || (cells[id] = { flags: 0, rgb: null, skin: null, name: null });
+      // the two updates before this one (multibox matches cells across connections by tick)
+      c.ppx = c.px; c.ppy = c.py; c.px = c.x; c.py = c.y;
       c.x = dv.getInt32(r.p, true); c.y = dv.getInt32(r.p + 4, true); c.size = dv.getUint16(r.p + 8, true);
       r.p += 10;
       var fl = r.u8();
@@ -722,11 +724,31 @@
     return w.out();
   }
 
+  // How far a cell seen at (x, y) is from cell o of the other connection's World, taken at the same
+  // server tick. Both connections get the same ticks a few ms apart, so the other one may be one or
+  // two updates ahead (compare with where o was) or one behind (compare with where o is heading).
+  // The same cell at the same tick is ~3 units off; a different one, even the other half of a
+  // split, is a diameter away. A fast cell compared at different ticks is 100-200 off.
+  function tickDistance(o, x, y) {
+    var d = Math.abs(o.x - x) + Math.abs(o.y - y);
+    if (o.px !== undefined) {
+      d = Math.min(d, Math.abs(o.px - x) + Math.abs(o.py - y),
+        Math.abs(2 * o.x - o.px - x) + Math.abs(2 * o.y - o.py - y));
+      if (o.ppx !== undefined) d = Math.min(d, Math.abs(o.ppx - x) + Math.abs(o.ppy - y));
+    }
+    return d;
+  }
+  function sameKind(a, b) {
+    return (a.flags & 0x31) === (b.flags & 0x31) && Math.abs(a.size - b.size) <= 1 + a.size * 0.03;
+  }
+
   // Multibox ids: each connection also numbers the cells its own way (the same virus is
   // 2131856813 on one and 1957264192 on the other). A cell one connection sees for the first time
   // takes the id the other connection already shows it under (same place, same size), so the core
   // gets one cell, not two on top of each other. me: { alias: local id -> core id, claimed: core
   // id -> local id }; other: the other connection's World (core ids). Rewrites 16 and 32 in place.
+  // A cell that still misses (usually a split, before the other connection has it) is merged later
+  // by dedupeBoxes.
   function aliasIds(u8, me, other) {
     var op = u8[0], dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     var alias = me.alias, claimed = me.claimed;
@@ -736,12 +758,11 @@
       if (c !== undefined) return c;
       c = local;
       if (other && x !== undefined) {
-        var best = -1, bestD = 40 + size * 0.2, cells = other.cells;
+        var best = -1, bestD = 40 + size * 0.2, cells = other.cells, me0 = { flags: flags, size: size };
         for (var id in cells) {
           var o = cells[id];
-          if (claimed[id] !== undefined || (o.flags & 0x31) !== (flags & 0x31)) continue;
-          if (Math.abs(o.size - size) > 1 + size * 0.03) continue;
-          var d = Math.abs(o.x - x) + Math.abs(o.y - y);
+          if (claimed[id] !== undefined || !sameKind(me0, o)) continue;
+          var d = tickDistance(o, x, y);
           if (d <= bestD) { bestD = d; best = +id; }
         }
         if (best >= 0) c = best;
@@ -778,10 +799,68 @@
     return u8;
   }
 
+  // Multibox: cells both connections show under different ids. A fast cell (a split) can miss its
+  // match on first sight; the core then had two cells on top of each other and the 2016 jelly
+  // physics squashed them ("bitten" cells after a split). Pairs are looked for among the cells only
+  // one world has under that id, compared at the same tick (tight: ~3 units apart is the same cell),
+  // and only when each is the other's closest. Of a pair, the id kept is:
+  // - an own cell's: the core's camera and alive state follow the ids it got in op 32, so those are
+  //   never removed (v0.9.3 removed them: camera broken, cells gone);
+  // - else one the core already shows (so nothing on screen disappears);
+  // - else the first connection's.
+  // The connection whose id goes has its local id pointed at the kept one and its world entry
+  // moved; its next updates then come under the kept id (and mergeForCore leaves them to the
+  // cell's owner). A pair whose kept id the core doesn't show yet waits for the next update.
+  // boxes: [{ ids, world, own() }, ...]; known: core id -> 1. Returns the ids to remove from the core.
+  function dedupeBoxes(boxes, known) {
+    var a = boxes[0], b = boxes[1];
+    if (!a || !b) return [];
+    var wa = a.world.cells, wb = b.world.cells, sa = [], sb = [], id;
+    for (id in wa) if (!wb[id]) sa.push(+id);
+    for (id in wb) if (!wa[id]) sb.push(+id);
+    if (!sa.length || !sb.length) return [];
+    function dist(p, q) { return Math.min(tickDistance(p, q.x, q.y), tickDistance(q, p.x, p.y)); }
+    function closest(list, cells, c) {
+      var best = -1, bestD = Infinity;
+      for (var i = 0; i < list.length; i++) {
+        var o = cells[list[i]];
+        if (!o || !sameKind(c, o)) continue;
+        var d = dist(c, o);
+        if (d < bestD) { bestD = d; best = list[i]; }
+      }
+      return { id: best, d: bestD };
+    }
+    function rename(box, from, to) {
+      var ids = box.ids, local = ids.claimed[from];
+      if (local === undefined) local = from;
+      ids.alias[local] = to; delete ids.claimed[from]; ids.claimed[to] = local;
+      var c = box.world.cells[from];
+      delete box.world.cells[from];
+      if (c) box.world.cells[to] = c;
+    }
+    var ownA = a.own(), ownB = b.own(), drops = [];
+    for (var i = 0; i < sa.length; i++) {
+      var ia = sa[i], ca = wa[ia];
+      var m = closest(sb, wb, ca);
+      if (m.id < 0 || m.d > 6 + ca.size * 0.02) continue;
+      if (closest(sa, wa, wb[m.id]).id !== ia) continue; // not each other's closest
+      var ib = m.id, aOwn = ownA.indexOf(ia) >= 0, bOwn = ownB.indexOf(ib) >= 0;
+      if (aOwn && bOwn) continue;
+      var keepA = aOwn || (!bOwn && (!!known[ia] || !known[ib]));
+      var keep = keepA ? ia : ib, drop = keepA ? ib : ia;
+      if (!known[keep] && known[drop]) continue; // the kept one isn't on screen yet
+      if (keepA) rename(b, ib, ia); else rename(a, ia, ib);
+      sb.splice(sb.indexOf(ib), 1);
+      drops.push(drop);
+    }
+    return drops;
+  }
+
   var api = {
     CFG: CFG, murmur2: murmur2, rotateKey: rotateKey, xorInPlace: xorInPlace, lz4Block: lz4Block,
     Translator: Translator, findServerBody: findServerBody, bouncerBody: bouncerBody, splitRegionMode: splitRegionMode,
-    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells, aliasIds: aliasIds
+    pbEncode: pbEncode, pbDecode: pbDecode, Account: Account, SkinBook: SkinBook, World: World, mergeForCore: mergeForCore, shiftCells: shiftCells, aliasIds: aliasIds,
+    dedupeBoxes: dedupeBoxes, tickDistance: tickDistance
   };
   root.Late2016 = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -1864,8 +1943,12 @@
         if (op === 16 || op === 32 || op === 18) aliasIds(b, box.ids, ob ? ob.world : null);
         world.apply(b);
         var other = self.boxes[1 - idx], merged = !!(other && self.boxes[idx] === box && self.known);
-        if (op === 16) self._toCore(merged ? mergeForCore(b, idx, [self.boxes[0] && self.boxes[0].world, self.boxes[1] && self.boxes[1].world],
-          [self.boxes[0] && self.boxes[0].own(), self.boxes[1] && self.boxes[1].own()], self.known, self.owner) : b);
+        if (op === 16) {
+          self._toCore(merged ? mergeForCore(b, idx, [self.boxes[0] && self.boxes[0].world, self.boxes[1] && self.boxes[1].world],
+            [self.boxes[0] && self.boxes[0].own(), self.boxes[1] && self.boxes[1].own()], self.known, self.owner) : b);
+          // after the packet that still names them: duplicates of one cell leave (see dedupeBoxes)
+          if (merged) self._dropFromCore(dedupeBoxes(self.boxes, self.known));
+        }
         else if (op === 32 || op === 20) self._toCore(b);           // our cells, from either connection
         else if (op === 18) { if (merged) self._resetMerged(idx); else self._toCore(b); }
         else if (op === 64) { if (!merged || idx === 0) self._toCore(b); } // same border for both
@@ -1886,6 +1969,20 @@
   };
   LateSocket.prototype._toCore = function (b) {
     this._fire("message", { type: "message", data: b.buffer.byteLength === b.length ? b.buffer : b.slice().buffer });
+  };
+  // remove cells from the core (only ids it has)
+  LateSocket.prototype._dropFromCore = function (ids) {
+    var known = this.known, owner = this.owner, gone = [];
+    for (var i = 0; i < ids.length; i++) {
+      if (known && known[ids[i]]) gone.push(ids[i]);
+      if (known) delete known[ids[i]];
+      if (owner) delete owner[ids[i]];
+    }
+    if (!gone.length) return;
+    log("multibox: merged", gone.length, "duplicate cell(s)");
+    var w = new Writer().u8(16).u8(0).u8(0).u32(0).u8(gone.length & 255).u8(gone.length >> 8);
+    gone.forEach(function (g) { w.u32(g); });
+    this._toCore(w.out());
   };
   LateSocket.prototype._sendTo = function (box, u8) {
     if (!box || !box.ws || box.ws.readyState !== 1) return;
