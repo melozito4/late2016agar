@@ -660,3 +660,20 @@ test("fitFrames: with the per-axis scale of public servers (from the borders)", 
   let worst = 0; raw.forEach((q, i) => { const p = L.xfPt(got, q.x, q.y); worst = Math.max(worst, Math.hypot(p[0] - world[i].x, p[1] - world[i].y)); });
   assert.ok(worst < 3, "worst " + worst);
 });
+
+test("shared colours: a player gets the same colour on every connection, its ejected mass too", () => {
+  const table = {};
+  const colorFor = (pid, rgb) => table[pid] || (table[pid] = rgb);
+  const mk = (rgb) => { const t = new L.Translator("x/y"); t.ready = true; t.colorFor = colorFor; return t; };
+  const player = (id, rgb) => "10" + "0000" + id + "01000000" + "02000000" + "2000" + "8a" + "04" + rgb + Buffer.from("bob\0").toString("hex") + "2a000000";
+  const mass = (id, rgb) => id + "05000000" + "06000000" + "0d00" + "22" + rgb;
+  const a = mk(), b = mk();
+  const outA = a._cells(hex(player("09000000", "ff0000") + "00000000" + "0000"));
+  // connection b sees the same player (id 42) in green, and its ejected mass in green too
+  const outB = b._cells(hex(player("07000000", "00ff00") + "00000000" + "0000"));
+  const outM = b._cells(hex("10" + "0000" + mass("0b000000", "00ff00") + "00000000" + "0000"));
+  const rgbAt = (u8) => toHex(u8.subarray(19, 22)); // op, eat count, id, x, y, size, flags, ext, then rgb
+  assert.strictEqual(rgbAt(outA), "ff0000");
+  assert.strictEqual(rgbAt(outB), "ff0000");
+  assert.strictEqual(toHex(outM.subarray(18, 21)), "ff0000"); // no ext byte: rgb right after the flags
+});

@@ -27,14 +27,27 @@ userscript or a Chrome extension (Manifest V3).
   view stops where 2016 stopped. The server only sends what is near you, so far out the edges are empty.
 - Map border (settings checkbox): the map's edges in pink, drawn by the core's own frame (right after
   it sets up the map's transform), so it moves with the map and every cell is drawn over it.
-- Full map (settings checkbox, parties only): 18 more connections, no account, spectate in free
+- Full map (settings checkbox, every mode): 18 more connections, no account, spectate in free
   roam, each parked over its own part of the map (3 columns x 6 rows of 4714 x 2357: a spectator is
   sent about 5000 x 2900 of the 14142 x 14142 map; with 5 rows the parts were 2828 tall and a camera
   a little off left a strip uncovered). Each one hands the core the cells of its part that your own
   connections aren't sent (outside their view rectangles; dead or spectating, around their camera),
   and only those on screen or within half a screen of it (the core draws every cell it has, on
   screen or not): the whole map on one screen when zoomed out. Turning it off takes them all away.
-  Each spectator takes a seat in the party.
+  Each spectator takes a seat in a party.
+- Public servers (FFA, Teams, Experimental) give every connection its own copy of the map: shifted,
+  mirrored (X and/or Y flipped: all four seen) and stretched a little per axis (up to ~0.9%: the
+  border isn't 14142 there). Parties only shift it. So on public servers the connections other than
+  the first (cell 2, the spectators) start by spectating the top player (the first one too, on the
+  menu), and each one's frame is found from the food it sees: the stretch from the borders' sizes,
+  then the orientation and the shift that put the most food of the same size on top of the first
+  connection's (or of connections already framed) - hundreds against a dozen for the next best.
+  Until then its packets are held; then what it saw so far goes through in the common frame, and the
+  mouse sent to it goes back into its own. Play waits up to 4.5 s for that right after connecting.
+  Measured: 681 of 681 food of cell 1 at the same place in cell 2's world, 649 of 681 in the
+  spectators'. Public servers also give a player without a skin a different colour on each
+  connection (its player id is the same on all): the first colour seen for a player id is the one
+  every connection uses, its ejected mass included.
 - Performance: the core draws every cell it is given, on screen or not, so the full map hands it only
   what's near the view (measured: ~2500 shapes a frame at normal zoom before, 48-350 fps; ~3200 fps
   after, ~1100 zoomed out). The pink border no longer wraps every point the core draws (lineTo): it
@@ -45,9 +58,9 @@ userscript or a Chrome extension (Manifest V3).
   (40 ms) apart so every split lands. Respawn (default Q, only while a cell of yours is alive, so Q
   still works when spectating): a new connection to the same server (and party) and straight back
   in with the same nick; with multibox, the second cell comes back too if it was alive.
-- Multibox, in parties only (settings: "Multibox" and the second cell's account: guest, Facebook or
+- Multibox, every mode (settings: "Multibox" and the second cell's account: guest, Facebook or
   Google, not the same as the first cell's): a second cell on a second connection to the same server
-  and party. In FFA, Teams and Experimental it stays off whatever the setting says (Tab is Tab).
+  (and party). On public servers Tab only spawns it once its frame is found (see above).
   Play spawns the first cell; Tab ("Switch cell") spawns the second (or a dead one) and gives it the
   mouse, splits and feeds (a split keybind stays with the cell that had the mouse when the key was
   pressed, even if you switch during a quad split); the cells you're controlling get a pink border (the cell's own border, recoloured as the core draws it); the other keeps heading for the last point the mouse gave it. Both cells

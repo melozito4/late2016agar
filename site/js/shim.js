@@ -11,7 +11,7 @@
   "use strict";
 
   var CFG = {
-    version: "0.9.12", // shown next to the FPS counter; a test checks it matches manifest.json
+    version: "0.9.13", // shown next to the FPS counter; a test checks it matches manifest.json
     master: "https://webbouncer-live-v8-0.agario.miniclippt.com",
     protocolVersion: 23,
     clientVersion: 31129,
@@ -121,6 +121,11 @@
     this.playerId = 0;       // our player id (ext & 0x04 bytes on our cells)
     this.nick = "";
     this.lbNames = {};       // leaderboard id -> name cache
+    // Public servers give each player a different colour on each connection: with colorFor set
+    // (pid, rgb) -> the colour all connections use, a player's cells get that one, and so does
+    // its ejected mass (no player id; matched by this connection's colour for that player).
+    this.colorFor = null;
+    this.colorMap = {};      // "r,g,b" as this connection sees a player -> the shared colour
     this.border = null;      // [minX, minY, maxX, maxY], as the server sends it
     // Today's server moves the whole map by a random amount per connection (the border is
     // [-7071,-7071,7071,7071] plus an offset). With normalize on, everything goes to the core
@@ -469,6 +474,7 @@
         else if (name && name.length) this.lbNames[pid] = name.slice();
       }
       if (nick && !name && !named[id] && own.indexOf(id) >= 0) needsRewrite = true;
+      if (this.colorFor && (fl & 0x22) === 0x22) needsRewrite = true; // ejected mass with its colour
       if (hook && (skin || name)) hook(skin, name);
     }
     if (own.length) this._pruneOwn(u8, eat, r.p);
@@ -497,7 +503,17 @@
       w.bytes(u8.subarray(start, start + 14));            // id, x, y, size
       w.u8(inject ? flags | 0x08 : flags);
       if (flags & 0x80) w.u8(ex & ~0x04);
-      w.bytes(u8.subarray(mid, nameStart));                // rgb, skin
+      var rgb = null;
+      if (this.colorFor && (flags & 0x02)) {
+        var raw = u8[mid] + "," + u8[mid + 1] + "," + u8[mid + 2];
+        if (ex & 0x04) {
+          var cpid = new DataView(u8.buffer, u8.byteOffset).getUint32(end, true);
+          rgb = this.colorFor(cpid, u8.slice(mid, mid + 3));
+          this.colorMap[raw] = rgb;
+        } else if (flags & 0x20) rgb = this.colorMap[raw] || null;
+      }
+      if (rgb) { w.bytes(rgb); w.bytes(u8.subarray(mid + 3, nameStart)); } // the shared colour, skin
+      else w.bytes(u8.subarray(mid, nameStart));                           // rgb, skin
       if (inject) { w.bytes(nick); w.u8(0); } else w.bytes(u8.subarray(nameStart, end));
     }
     w.bytes(u8.subarray(r.p)); // u16 removal count + ids
@@ -2226,8 +2242,15 @@
   // or two with multibox. The core only ever sees the active box's world; what it sends (mouse,
   // split, eject, spawn) goes to the active box. Box 0 is the connection the core asked for; its
   // translator and socket stay at _t / _ws (the account code sends through them).
+  // One colour per player for every connection to this server (public servers colour a player
+  // differently on each): the first colour seen for a player id is the one all of them use.
+  function sharedColor(pid, rgb) {
+    var tb = state.pidColors || (state.pidColors = {});
+    return tb[pid] || (tb[pid] = rgb);
+  }
   function LateSocket(url) {
     var self = this;
+    state.pidColors = {};
     this.url = url; this.protocol = ""; this.extensions = ""; this.bufferedAmount = 0;
     this.binaryType = "arraybuffer"; this.readyState = 0;
     this.onopen = this.onmessage = this.onclose = this.onerror = null;
@@ -2272,6 +2295,7 @@
     // leaderboard: the other cell's player is us too (red)
     t.lbOther = function (pid) { var ob = self.boxes[1 - idx]; return !!(ob && ob.t.playerId && ob.t.playerId === pid); };
     t.normalize = true; // both connections in one frame (see Translator.normalize)
+    t.colorFor = sharedColor;
     // public servers mirror the map per connection: the second one waits for its frame
     if (idx !== 0 && state.mode !== ":party") { t.calibrate = true; box.cal = new World(); }
     t.onCaptcha = function () { console.warn("[late2016] server asked for a captcha (session rejected)."); };
@@ -2998,6 +3022,7 @@
       var ep = state.endpoint, t = new Translator(ep), w = new World();
       var sp = { k: k, t: t, w: w, ws: null, sids: {}, shown: {}, timer: null, cal: null };
       t.normalize = true;
+      t.colorFor = sharedColor;
       if (state.mode !== ":party") { t.calibrate = true; sp.cal = new World(); } // mirrored: frame first
       t.onCell = onCell; // their skins get registered too
       t.onApp = function (payload) { // account pings: answered, or the server drops the connection

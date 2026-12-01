@@ -153,7 +153,17 @@ function rot(e) {
   rosa do multibox é o polígono exterior das células jogadas preenchido a rosa (e com contorno rosa),
   reconhecido pelo centro e tamanho que o core está a desenhar (memória, acima).
 
+- Servidores públicos (FFA, Teams, Experimental): cada ligação tem o mapa deslocado, espelhado (X
+  e/ou Y invertidos, vistas as quatro combinações) e esticado por eixo (até ~0,9%; a borda não mede
+  14142). Medido com duas ligações ao mesmo servidor em spectate (mesma vista): ~300 comidas
+  alinhadas pela orientação certa contra ~10 pelas outras. Nas parties só há deslocamento (a borda
+  mede 14142 nas duas). O shim: escala = tamanho da borda de referência / tamanho da borda da ligação
+  (por eixo, trocados num quarto de volta); orientação e deslocamento pela comida em comum.
+
 ## 12. Por confirmar
+
+- Se o servidor público fecha às vezes a segunda ligação quando ela faz spawn (visto uma vez em FFA
+  com multibox; noutra vez jogou normalmente).
 
 - Se 18 roda mesmo a chave de entrada.
 - Se os flags do core `a[82]` e `c[676]` abrem sozinhos no domínio agar.io (há fallback com `?late_gates=1`).
