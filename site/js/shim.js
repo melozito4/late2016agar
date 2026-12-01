@@ -2984,39 +2984,39 @@
       return [R[0] + c * w, R[1] + r * h, R[0] + (c + 1) * w, R[1] + (r + 1) * h];
     }
     function inRect(v, x, y) { return x >= v[0] && x < v[2] && y >= v[1] && y < v[3]; }
-    // Does one of our own connections have this cell? Asked of their worlds, not of their view
-    // rectangles: the rectangle the server sends while playing is bigger than the part it sends
-    // cells for, and the band in between showed nothing (a dark ring around the view). Food lines
-    // up exactly between connections (frames, see fitFrames): within 3 units; a moving cell can be
-    // a tick or two apart on another connection: within half its size (60 at least).
-    var mainGrid = null, mainKey = "";
-    var GRID = 200;
-    function gridKey(gx, gy) { return (gx + 1000) * 4000 + (gy + 1000); }
-    function ownGrid() {
+    // The part of the map our own connections are sent cells for: the rectangle their cells take
+    // up (not the view rectangle the server sends while playing: it's bigger, and the band in between
+    // showed nothing, a dark ring), cut to that view rectangle when there is one (a stale cell far
+    // off doesn't stretch it). Spectators show nothing inside it: no cell twice. Matching cell by
+    // cell instead (same place, same size) missed on public servers, where frames are a few units
+    // off: copies in other colours on top of ours, squashed by the jelly physics, blinking.
+    var ownRects = null, ownKey = "";
+    function coverage() {
       var key = sock ? sock.boxes.map(function (b) { return b && !b.cal ? b.world.tick : -1; }).join(",") : "";
-      if (mainGrid && key === mainKey) return mainGrid;
-      var g = new Map();
+      if (ownRects && key === ownKey) return ownRects;
+      var out = [], now = Date.now();
       if (sock) sock.boxes.forEach(function (b) {
         if (!b || b.cal) return;
-        var cs = b.world.cells;
+        var cs = b.world.cells, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, n = 0;
         for (var id in cs) {
-          var c = cs[id], k = gridKey(Math.floor(c.x / GRID), Math.floor(c.y / GRID));
-          var l = g.get(k); if (!l) g.set(k, l = []);
-          l.push(c);
+          var c = cs[id];
+          if (c.x < x0) x0 = c.x; if (c.x > x1) x1 = c.x;
+          if (c.y < y0) y0 = c.y; if (c.y > y1) y1 = c.y;
+          n++;
         }
+        if (n < 3) return;
+        var v = b.t.view;
+        if (v && now - (b.t.viewAt || 0) < 1500) { x0 = Math.max(x0, v[0]); y0 = Math.max(y0, v[1]); x1 = Math.min(x1, v[2]); y1 = Math.min(y1, v[3]); }
+        if (x1 > x0 && y1 > y0) out.push([x0, y0, x1, y1]);
       });
-      mainGrid = g; mainKey = key;
-      return g;
+      ownRects = out; ownKey = key;
+      return out;
     }
     function mainSees(x, y, size) {
-      var g = ownGrid(), tol = size <= 40 ? 3 : Math.max(60, size * 0.5), r = Math.ceil(tol / GRID);
-      var gx = Math.floor(x / GRID), gy = Math.floor(y / GRID), ds = Math.max(2, size * 0.15);
-      for (var i = gx - r; i <= gx + r; i++) for (var j = gy - r; j <= gy + r; j++) {
-        var l = g.get(gridKey(i, j)); if (!l) continue;
-        for (var k = 0; k < l.length; k++) {
-          var c = l[k];
-          if (Math.abs(c.x - x) <= tol && Math.abs(c.y - y) <= tol && Math.abs(c.size - size) <= ds) return true;
-        }
+      var R = coverage(), m = 20 + size * 0.5;
+      for (var i = 0; i < R.length; i++) {
+        var r = R[i];
+        if (x >= r[0] - m && x <= r[2] + m && y >= r[1] - m && y <= r[3] + m) return true;
       }
       return false;
     }
