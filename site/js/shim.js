@@ -2323,6 +2323,9 @@
       render();
       if (ep === state.endpoint && state.socket && state.socket.readyState === 1) return;
       log("server list: playing on", ep);
+      // through the 2016 UI: it disconnects, asks findServer (answered with this one, above) and
+      // connects; connecting the core here as well made the two race
+      if (window.MC && typeof MC.findServer === "function") { MC.findServer(state.region, state.mode); return; }
       state.endpoint = ep;
       if (window.core && typeof window.core.connect === "function") window.core.connect("wss://" + ep);
     }
