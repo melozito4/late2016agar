@@ -30,10 +30,10 @@ userscript or a Chrome extension (Manifest V3).
   same as the first cell's): a second cell on a second connection to the same server and party.
   Both cells and what each one sees are on screen together (zoom out to see both fields of view;
   the camera sits between them). Tab ("Switch cell") chooses which one follows the mouse, splits and
-  feeds; the other stays still. When a cell dies and the other lives, play goes on with the other and
-  the dead one respawns; the menu comes up only when both are dead. Play spawns both. When the first
-  cell plays as a guest and the second is logged in, the menu (coins, shop, free coins) is the
-  second cell's account.
+  feeds; the other keeps heading for the last point the mouse gave it. Each cell is drawn from one
+  connection only (ours from their own; others from the first that saw them), so nothing jumps. When a cell dies and the other lives, play goes on with the other and
+  the dead one respawns; the menu comes up only when both are dead. Play spawns both.
+  The menu (coins, shop, free coins) is always the first cell's account.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
   smoother edges and text). The default is Retina (the screen's own resolution).
