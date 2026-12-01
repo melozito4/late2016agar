@@ -2127,13 +2127,13 @@
   }, true);
 
   // ---- guests: the shop/coins panels need an account, hide them instead of a panel stuck on "Connecting".
-  // The 300x250 ad panel under the menu shows what 2016 showed with an adblocker (blocker.png, "a personal
-  // appeal from An Unnamed Cell"): there are no ads here. The 728x90 bottom banner was only an ad.
+  // The 300x250 ad panel under the menu holds the server list (see servers below); the 728x90 bottom
+  // banner was only an ad.
   (function () {
     var css = document.createElement("style");
     css.textContent = "html:not(.late-account) .agario-panel-freecoins,html:not(.late-account) .agario-shop-panel," +
       "html:not(.late-account) .agario-wallet-container,#adsBottom{display:none!important}" +
-      "#adbg{background:url(blocker.png) no-repeat center!important}#adbg>div{display:none!important}" +
+      "#adbg{display:none!important}" +
       // today's XP numbers (e.g. 328366/500000) don't fit the 2016 bar at its font size
       ".agario-exp-bar .progress-bar-text{font-size:11px;letter-spacing:-.2px;white-space:nowrap}";
     (document.head || document.documentElement).appendChild(css);
@@ -2209,6 +2209,12 @@
           }));
         }
         state.partyToken = null;
+        var pick = state.pick;
+        if (pick && pick.region === rm.region && pick.mode === rm.mode) {
+          state.endpoint = pick.ep;
+          log("findServer: the server picked in the list", pick.ep);
+          return reply(opts, Promise.resolve({ ip: state.endpoint, token: null }));
+        }
         return reply(opts, masterPost("v4/findServer", bouncerBody(rm.region, rm.mode)).then(function (j) {
           state.endpoint = endpointOf(j);
           return { ip: state.endpoint, token: null };
@@ -2237,6 +2243,138 @@
 
   // ---- WebSocket replacement used by the 2016 core
   var RealWS = window.WebSocket;
+
+  // ---- server list (in the ad panel under the menu): every server of the region and mode, found by
+  // asking findServer a few times (the master hands them out in turn: 20 asks found the same 5 FFA
+  // servers in EU-London as 40), each with its top 3 from a short look (one server at a time, a
+  // connection of ~3 s). Clicking one plays there: findServer answers with it from then on (after a
+  // death too) while the region and mode stay the same.
+  var servers = api.servers = (function () {
+    var list = [], key = "", scanning = false, box = null, status = null, probeQ = [], probing = false;
+    function curKey() { return state.region + state.mode; }
+    function shortName(ep) { var m = /\/([0-9-]+)$/.exec(ep); return m ? m[1].replace(/-/g, ".") : ep; }
+    function scan() {
+      if (scanning || !state.region || !state.mode) return;
+      if (state.mode === ":party") { list = []; key = curKey(); render("Parties have their own server."); return; }
+      scanning = true; key = curKey();
+      var region = state.region, mode = state.mode, found = {}, asks = 0;
+      render("Looking for servers…");
+      function batch() {
+        var ps = [];
+        for (var i = 0; i < 6; i++) ps.push(masterPost("v4/findServer", bouncerBody(region, mode)).then(function (j) {
+          var ep = endpointOf(j); found[ep] = (found[ep] || 0) + 1;
+        }).catch(function () {}));
+        asks += 6;
+        return Promise.all(ps).then(function () { return asks < 24 ? batch() : null; });
+      }
+      batch().then(function () {
+        scanning = false;
+        if (curKey() !== region + mode) { scan(); return; }
+        var old = {};
+        list.forEach(function (e) { old[e.ep] = e; });
+        list = Object.keys(found).sort().map(function (ep) { return old[ep] || { ep: ep, top: null }; });
+        render(list.length ? "" : "No servers found.");
+        probeQ = list.slice(); probeNext();
+      });
+    }
+    // a server's leaderboard: connect, read the first one, close
+    function probeNext() {
+      if (probing) return;
+      var e = probeQ.shift(); if (!e) return;
+      if (e.ep === state.endpoint && state.socket && state.socket.readyState === 1) { probeNext(); return; } // ours: from the game
+      probing = true;
+      var t = new Translator(e.ep), ws, done = false;
+      function finish() {
+        if (done) return; done = true; probing = false;
+        try { ws.onmessage = ws.onclose = ws.onerror = null; ws.close(); } catch (er) {}
+        render(); setTimeout(probeNext, 200);
+      }
+      try { ws = new RealWS("wss://" + e.ep); } catch (er) { finish(); return; }
+      ws.binaryType = "arraybuffer";
+      ws.onopen = function () { Translator.handshake().forEach(function (p) { ws.send(p); }); };
+      ws.onmessage = function (m) {
+        var out; try { out = t.fromServer(m.data); } catch (er) { return; }
+        out.toServer.forEach(function (p) { if (ws.readyState === 1) ws.send(p); });
+        out.toCore.forEach(function (b) { if (b[0] === 49) { e.top = topOf(b); e.at = Date.now(); finish(); } });
+      };
+      ws.onclose = ws.onerror = finish;
+      setTimeout(finish, 3500);
+    }
+    function topOf(b) { // 2016 leaderboard 49: u32 count, then u32 flag + UTF-8 name \0
+      var r = new Reader(b, 1), n = r.u32(), out = [];
+      for (var i = 0; i < n && r.left() > 4; i++) {
+        r.u32();
+        var nb = r.strBytes(), name = "";
+        try { name = utf8dec ? utf8dec.decode(nb) : String.fromCharCode.apply(null, nb); } catch (er) {}
+        out.push(name || "An unnamed cell");
+      }
+      return out;
+    }
+    // our own server's leaderboard, from the game itself
+    function onBoard(b) {
+      var e = list.filter(function (x) { return x.ep === state.endpoint; })[0];
+      if (!e) return;
+      var now = Date.now();
+      if (e.at && now - e.at < 2000) return;
+      e.top = topOf(b); e.at = now; render();
+    }
+    function pick(ep) {
+      state.pick = { region: state.region, mode: state.mode, ep: ep };
+      render();
+      if (ep === state.endpoint && state.socket && state.socket.readyState === 1) return;
+      log("server list: playing on", ep);
+      state.endpoint = ep;
+      if (window.core && typeof window.core.connect === "function") window.core.connect("wss://" + ep);
+    }
+    function esc(x) { return String(x).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+    function render(msg) {
+      if (!box) return;
+      var mode = { ":ffa": "FFA", ":teams": "Teams", ":experimental": "Experimental", ":party": "Party" }[state.mode] || state.mode || "";
+      var h = '<div class="late-sv-head"><b>Servers</b> <span>' + esc((state.region || "") + " · " + mode) + '</span>' +
+        '<button type="button" class="btn btn-xs btn-default late-sv-scan">' + (scanning ? "…" : "Refresh") + '</button></div>';
+      if (msg) h += '<div class="late-sv-msg">' + esc(msg) + '</div>';
+      list.forEach(function (e, i) {
+        var cur = e.ep === state.endpoint;
+        var top = e.top ? (e.top.length ? e.top.slice(0, 3).map(esc).join(", ") : "empty") : "…";
+        h += '<div class="late-sv' + (cur ? " late-sv-cur" : "") + '" data-ep="' + esc(e.ep) + '" title="' + esc(e.ep) + '">' +
+          '<b>' + (i + 1) + '</b> <span class="late-sv-ip">' + esc(shortName(e.ep)) + '</span>' + (cur ? ' <i>playing</i>' : "") +
+          '<div class="late-sv-top">' + top + '</div></div>';
+      });
+      if (status === h) return;
+      status = h; box.innerHTML = h;
+    }
+    document.addEventListener("DOMContentLoaded", function () {
+      var panel = document.getElementById("advertisement");
+      if (!panel) return;
+      var css = document.createElement("style");
+      css.textContent = "#advertisement small[data-itr=page_advertisement]{display:none!important}" +
+        "#lateServers{width:300px;max-height:250px;overflow-y:auto;text-align:left;font:13px Ubuntu,Arial,sans-serif;margin-bottom:10px}" +
+        ".late-sv-head{display:flex;align-items:center;gap:6px;margin-bottom:6px}.late-sv-head span{flex:1;color:#777;font-size:12px}" +
+        ".late-sv-msg{color:#777;padding:6px 0}" +
+        ".late-sv{border:1px solid #ddd;border-radius:4px;padding:4px 7px;margin-bottom:4px;cursor:pointer;line-height:1.3}" +
+        ".late-sv:hover{border-color:#5bc0de;background:#f5fbfd}.late-sv-cur{border-color:#5cb85c;background:#f3faf3}" +
+        ".late-sv i{color:#5cb85c;font-style:normal;font-size:11px}.late-sv-ip{color:#555}" +
+        ".late-sv-top{color:#888;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}";
+      document.head.appendChild(css);
+      box = document.createElement("div");
+      box.id = "lateServers";
+      var center = panel.querySelector("center") || panel;
+      center.insertBefore(box, center.firstChild);
+      box.addEventListener("click", function (ev) {
+        var el = ev.target;
+        if (el.closest && el.closest(".late-sv-scan")) { scan(); return; }
+        var row = el.closest && el.closest(".late-sv");
+        if (row) pick(row.getAttribute("data-ep"));
+      });
+      render("Looking for servers…");
+      // a new region or mode: scan again; the panel follows the server we're on
+      setInterval(function () {
+        if (state.region && state.mode && curKey() !== key) scan();
+        else render();
+      }, 1000);
+    });
+    return { scan: scan, pick: pick, list: function () { return list; }, onBoard: onBoard };
+  })();
 
   // One socket as the 2016 core sees it. Behind it: one connection ("box") to the game server,
   // or two with multibox. The core only ever sees the active box's world; what it sends (mouse,
@@ -2414,6 +2552,7 @@
         else if (op === 18) { if (merged) self._resetMerged(idx); else self._toCore(b); }
         else if (op === 64) { if (!merged || idx === 0) self._toCore(b); } // same border for both
         else if (self.active === idx || !merged) self._toCore(b);  // leaderboard, teams, camera: the played cell's
+        if (op === 49 && idx === 0) servers.onBoard(b); // the server list shows our server's top 3 from here
         if (op === 16 || op === 32 || op === 18 || op === 20) {
           var alive = t.ownIds.length > 0;
           if (box.wasAlive && !alive) {
