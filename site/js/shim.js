@@ -2617,6 +2617,7 @@
     }
     function drawRings(ctx, list) {
       var rings = list.map(function (tg) { return tg.best; }).filter(Boolean);
+      if (DEBUG) fps.ringDebug = list.map(function (tg) { return { x: tg.x, y: tg.y, r: tg.r, near: tg.near || null }; });
       fps.rings = rings.length; // borders in the last frame (tests / late_debug)
       if (!rings.length || !ctx.__ring) return;
       var h = ctx.__ring;
