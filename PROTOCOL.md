@@ -136,7 +136,13 @@ function rot(e) {
   limpam; uma célula é nossa (vetor +588) quando aparece num `16` com um id dessa lista. A câmara é a
   média simples dessas células. Em multibox, um id nosso comido ou removido que volta num `16`
   atrasado da outra ligação voltava a ser nosso (célula fantasma que puxa a câmara): o shim marca
-  esses ids como mortos e não os volta a mandar ao core.
+  esses ids como mortos e não os volta a mandar ao core. As células "nossas" do core são calculadas
+  a partir de tudo o que lhe é enviado (células presentes e lista de ids), não só do que tem desde o
+  `32`: um id removido que volta é apanhado outra vez. Uma peça nossa parada há 1 s enquanto outra da
+  mesma ligação se mexe sai do core (sem ficar marcada como morta) até se voltar a mexer.
+- Memória do core: o mundo está no endereço 8; cada célula da lista +588 tem o id em +12 e a posição
+  e o tamanho desenhados neste frame em f32 +20/+24/+28 (interpolados em 100 ms de +32/+36/+40 para
+  +44/+48/+52). A borda rosa do multibox lê daqui.
 
 ## 12. Por confirmar
 

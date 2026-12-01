@@ -11,7 +11,7 @@
   "use strict";
 
   var CFG = {
-    version: "0.9.7", // shown next to the FPS counter; a test checks it matches manifest.json
+    version: "0.9.8", // shown next to the FPS counter; a test checks it matches manifest.json
     master: "https://webbouncer-live-v8-0.agario.miniclippt.com",
     protocolVersion: 23,
     clientVersion: 31129,
@@ -2860,7 +2860,7 @@
   try { var savedKeys = JSON.parse(localStorage.getItem(KEYS_KEY) || "null"); if (savedKeys) for (var kk in keys) if (savedKeys[kk]) keys[kk] = savedKeys[kk]; } catch (e) {}
   var SPLIT_GAP = 40;  // ms between splits: one per server tick, so every split lands
   var FEED_GAP = 25;   // ms between ejects while the macro key is held
-  var FEED_HOLD = 200; // ms the macro key has to be held before it feeds on its own
+  var FEED_HOLD = 300; // ms the macro key has to be held before it feeds on its own
   (function () {
     var feedTimer = null, feedDelay = null, held = {};
     function playing() {
