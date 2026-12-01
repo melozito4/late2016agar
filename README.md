@@ -28,11 +28,13 @@ userscript or a Chrome extension (Manifest V3).
   (40 ms) apart so every split lands.
 - Multibox (settings: "Multibox" and the second cell's account: guest, Facebook or Google, not the
   same as the first cell's): a second cell on a second connection to the same server and party.
-  Both cells and what each one sees are on screen together (zoom out to see both fields of view;
-  the camera sits between them). Tab ("Switch cell") chooses which one follows the mouse, splits and
-  feeds; the other keeps heading for the last point the mouse gave it. Each cell is drawn from one
-  connection only (ours from their own; others from the first that saw them), so nothing jumps. When a cell dies and the other lives, play goes on with the other and
-  the dead one respawns; the menu comes up only when both are dead. Play spawns both.
+  Play spawns the first cell; Tab ("Switch cell") spawns the second (or a dead one) and gives it the
+  mouse, splits and feeds; the other keeps heading for the last point the mouse gave it. Both cells
+  and what each one sees are on screen together (zoom out to see both fields of view; the camera
+  sits between them). Today's server gives every connection its own map offset and its own cell
+  ids: both connections are put in one frame (centred on the map's middle) and a cell both see is
+  matched by place and size, so it's drawn once, from one connection. When the played cell dies and
+  the other lives, play goes on with the other; the menu comes up only when both are dead.
   The menu (coins, shop, free coins) is always the first cell's account.
 - Skin borders in the skin's colour (today's config writes it as 0xRRGGBBAA).
 - Graphics: an "Ultra" quality in the settings (the game drawn at 2x, at least, and scaled down:
