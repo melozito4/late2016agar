@@ -2250,12 +2250,14 @@
   // connection of ~3 s). Clicking one plays there: findServer answers with it from then on (after a
   // death too) while the region and mode stay the same.
   var servers = api.servers = (function () {
-    var list = [], key = "", scanning = false, box = null, status = null, probeQ = [], probing = false;
+    var list = [], key = "", scanning = false, box = null, status = null, probeQ = [], probing = false, note = "";
     function curKey() { return state.region + state.mode; }
     function shortName(ep) { var m = /\/([0-9-]+)$/.exec(ep); return m ? m[1].replace(/-/g, ".") : ep; }
     function scan() {
       if (scanning || !state.region || !state.mode) return;
-      if (state.mode === ":party") { list = []; key = curKey(); render("Parties have their own server."); return; }
+      // a party has one server, made for it (createToken/getToken): there is no list of parties to join
+      if (state.mode === ":party") { list = []; key = curKey(); note = "A party plays on its own server: friends join it with the party code."; render(); return; }
+      note = "";
       scanning = true; key = curKey();
       var region = state.region, mode = state.mode, found = {}, asks = 0;
       render("Looking for servers…");
@@ -2335,7 +2337,7 @@
       var mode = { ":ffa": "FFA", ":teams": "Teams", ":experimental": "Experimental", ":party": "Party" }[state.mode] || state.mode || "";
       var h = '<div class="late-sv-head"><b>Servers</b> <span>' + esc((state.region || "") + " · " + mode) + '</span>' +
         '<button type="button" class="btn btn-xs btn-default late-sv-scan">' + (scanning ? "…" : "Refresh") + '</button></div>';
-      if (msg) h += '<div class="late-sv-msg">' + esc(msg) + '</div>';
+      if (msg || note) h += '<div class="late-sv-msg">' + esc(msg || note) + '</div>';
       list.forEach(function (e, i) {
         var cur = e.ep === state.endpoint;
         var top = e.top ? (e.top.length ? e.top.slice(0, 3).map(esc).join(", ") : "empty") : e.tried ? "no answer" : "…";
