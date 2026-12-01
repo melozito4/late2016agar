@@ -3013,7 +3013,7 @@
       return out;
     }
     function mainSees(x, y, size) {
-      var R = coverage(), m = 20 + size * 0.5;
+      var R = coverage(), m = 80 + size; // a moving cell can be a tick further on the spectator
       for (var i = 0; i < R.length; i++) {
         var r = R[i];
         if (x >= r[0] - m && x <= r[2] + m && y >= r[1] - m && y <= r[3] + m) return true;
